@@ -101,6 +101,34 @@ sees a gap larger than `STALE_STREAM_MS = 30000`, it treats the stream as dead
 even if the browser never fired an error, and reattaches with exponential backoff
 (1 s, 2 s, 4 s, 8 s, 16 s) up to `MAX_REATTACH_ATTEMPTS = 5`.
 
+#### Sidebar split — session list + live Plan panel
+
+The desktop sidebar is a **vertical split**: the session list on top, the live
+Plan panel below it. The divider between the two panes is:
+
+- draggable with the pointer,
+- adjustable with the keyboard (`ArrowUp` / `ArrowDown`),
+- reset to the default ratio on double-click.
+
+The ratio is persisted in `localStorage` under `claudio.planSplitPct` and is
+clamped to **20–80 %** on read and on write, so a stale or hand-edited value can
+never collapse a pane. All the geometry (percentage, clamp bounds, keyboard step,
+storage key) lives in `claudio-frontend/src/features/chat/planSplit.ts` — change
+it there, not inline in a component.
+
+> **Gotcha for future maintainers:** the flex children inside the split must use
+> `flexBasis: '0%'` (supplied by `splitStyles`). Setting `flexGrow` alone leaves
+> `flex-basis` at its default `auto`, so once content fills the sidebar the panel
+> stops resizing — the divider drags but nothing moves. Keep `splitStyles` on
+> both panes when adding a new child to the split.
+
+Unit tests for this logic are **vitest** with `environment: 'node'` (they run in
+plain Node, no jsdom). Run them with:
+
+```bash
+cd claudio-frontend && npm test
+```
+
 ### 7. Config — `features/config/ConfigView.tsx`
 
 LLM / agent / MCP settings, test connection, config history and restore. Uses
@@ -188,6 +216,7 @@ claudio-frontend/
         │   ├── ApprovalCard.tsx
         │   ├── ContextGauge.tsx
         │   ├── PlanTracker.tsx
+        │   ├── planSplit.ts           sidebar split geometry (claudio.planSplitPct)
         │   ├── CompletionStatus.tsx
         │   └── WorkflowPanel.tsx
         ├── config/
@@ -220,6 +249,8 @@ claudio-frontend/
 
 Responsive: bottom tab bar on mobile, collapsible sidebar on desktop. The
 collapse state persists in `localStorage` under `claudio.sidebar.collapsed`.
+On desktop the sidebar is a vertical split (session list + live Plan panel) —
+see [Sidebar split](#sidebar-split--session-list--live-plan-panel).
 
 ---
 
@@ -232,6 +263,7 @@ npm install
 npm run dev        # http://localhost:5173
 npm run build      # tsc -b && vite build → dist/
 npm run preview
+npm test           # vitest (unit tests run with environment: 'node')
 ```
 
 In development Vite proxies `/api` → `http://127.0.0.1:8100` (see
