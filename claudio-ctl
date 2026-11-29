@@ -51,16 +51,9 @@ case "${CLAUDIO_ENGINE:-adk}" in
     ;;
 esac
 
-# Optional Gortex code-intelligence service (compose profile "gortex", issue #54).
-# Off by default so the stack is unchanged. Set CLAUDIO_GORTEX_ENABLED=true in .env
-# to have claudio-ctl start/stop/status/logs the gortex container alongside the
-# agent. The agent's mcp.servers gortex entry must also be enabled: true.
-case "${CLAUDIO_GORTEX_ENABLED:-false}" in
-  1|true|TRUE|yes|YES)
-    COMPOSE="${COMPOSE} --profile gortex"
-    ALL_SERVICES=(agent web gortex)
-    ;;
-esac
+if [[ "${CLAUDIO_GORTEX_ENABLED:-false}" =~ ^(1|true|TRUE|yes|YES)$ ]]; then
+  echo "claudio-ctl: CLAUDIO_GORTEX_ENABLED is obsolete; no Gortex Compose service is defined. Configure an external MCP code-graph server instead (docs/mcp-codegraph.md)." >&2
+fi
 
 AGENT_PORT="${CLAUDIO__SERVER__PORT:-8100}"
 WEB_PORT="${CLAUDIO_HTTP_PORT:-8080}"
@@ -123,8 +116,8 @@ resolve_services() {
     for a in "$@"; do
       case "$a" in
         all)      out+=("${ALL_SERVICES[@]}") ;;
-        agent|web|gortex) out+=("$a") ;;
-        *)      die "unknown service '$a' (expected: agent | web | gortex | all)" ;;
+        agent|web) out+=("$a") ;;
+        *)      die "unknown service '$a' (expected: agent | web | all)" ;;
       esac
     done
   fi
