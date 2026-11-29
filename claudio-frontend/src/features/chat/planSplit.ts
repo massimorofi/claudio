@@ -34,6 +34,17 @@ export function clampPlanPct(value: number): number {
 }
 
 /**
+ * Nudge the plan share by `deltaPct` percentage points (keyboard resize).
+ *
+ * The result goes back through `clampPlanPct`, so repeated nudges saturate at
+ * the band edges instead of drifting out of range, and fractional deltas still
+ * land on a whole percent.
+ */
+export function nudgePlanPct(current: number, deltaPct: number): number {
+  return clampPlanPct(current + deltaPct)
+}
+
+/**
  * Read the persisted plan share through an injected getter, so callers can pass
  * `localStorage.getItem` in the browser and a stub in tests.
  * A missing or unparseable value yields SPLIT_DEFAULT_PCT; a number that is out

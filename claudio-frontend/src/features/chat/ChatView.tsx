@@ -25,7 +25,10 @@ import ContextGauge from './ContextGauge'
 import WorkspacePicker, { WorkspaceBadge } from './WorkspacePicker'
 import {
   SPLIT_DEFAULT_PCT,
+  SPLIT_MAX_PCT,
+  SPLIT_MIN_PCT,
   clampPlanPct,
+  nudgePlanPct,
   readStoredPlanPct,
   storePlanPct,
   splitStyles,
@@ -33,6 +36,9 @@ import {
 
 // localStorage key remembering whether the chat sidebar is collapsed.
 const CHAT_SIDEBAR_COLLAPSED_KEY = 'claudio.chatSidebar.collapsed'
+
+/** Keyboard resize step for the divider, in percentage points. */
+const SPLIT_KEY_STEP_PCT = 5
 import CompletionStatus from './CompletionStatus'
 import ApprovalCard from './ApprovalCard'
 
@@ -134,6 +140,22 @@ export default function ChatView() {
       /* capture may already be gone; nothing to release */
     }
   }
+
+  // Keyboard equivalent of dragging the divider. ArrowUp grows the plan panel
+  // (the plan sits at the bottom, so "up" matches the pointer direction),
+  // ArrowDown shrinks it. preventDefault stops the page from scrolling instead.
+  const onSplitKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      setPlanPct((p) => nudgePlanPct(p, SPLIT_KEY_STEP_PCT))
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      setPlanPct((p) => nudgePlanPct(p, -SPLIT_KEY_STEP_PCT))
+    }
+  }
+
+  // Double-click resets the split to its default share.
+  const onSplitReset = () => setPlanPct(SPLIT_DEFAULT_PCT)
 
   const {
     state,
@@ -466,12 +488,21 @@ export default function ChatView() {
 
               {/* Draggable divider */}
               <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Resize plan panel"
+                aria-valuenow={Math.round(planPct)}
+                aria-valuemin={SPLIT_MIN_PCT}
+                aria-valuemax={SPLIT_MAX_PCT}
+                tabIndex={0}
                 onPointerDown={onSplitDown}
                 onPointerMove={onSplitMove}
                 onPointerUp={onSplitUp}
                 onPointerCancel={onSplitUp}
-                className="relative h-2 shrink-0 cursor-row-resize touch-none bg-black/[0.03] hover:bg-brand/20"
-                title="Drag to resize"
+                onKeyDown={onSplitKeyDown}
+                onDoubleClick={onSplitReset}
+                className="relative h-2 shrink-0 cursor-row-resize touch-none bg-black/[0.03] hover:bg-brand/20 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand/60"
+                title="Drag to resize · arrows to nudge · double-click to reset"
               >
                 <div className="absolute left-1/2 top-1/2 h-0.5 w-10 -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/15" />
               </div>

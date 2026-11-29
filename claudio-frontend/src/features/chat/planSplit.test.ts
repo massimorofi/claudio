@@ -5,6 +5,7 @@ import {
   SPLIT_MAX_PCT,
   SPLIT_MIN_PCT,
   clampPlanPct,
+  nudgePlanPct,
   planPctFromDrag,
   readStoredPlanPct,
   splitStyles,
@@ -250,6 +251,49 @@ describe('readStoredPlanPct / storePlanPct (FakeStorage round-trip)', () => {
     expect(readStoredPlanPct(get)).toBe(70)
     storage.removeItem(PLAN_SPLIT_KEY)
     expect(readStoredPlanPct(get)).toBe(SPLIT_DEFAULT_PCT)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// (c2) nudgePlanPct: keyboard resize step (ArrowUp / ArrowDown on the divider).
+// ---------------------------------------------------------------------------
+
+describe('nudgePlanPct', () => {
+  it('adds the delta to the current share', () => {
+    expect(nudgePlanPct(45, 5)).toBe(50)
+    expect(nudgePlanPct(45, -5)).toBe(40)
+  })
+
+  it('is a no-op for a zero delta', () => {
+    expect(nudgePlanPct(45, 0)).toBe(45)
+  })
+
+  it('clamps at the top of the band', () => {
+    expect(nudgePlanPct(SPLIT_MAX_PCT, 5)).toBe(SPLIT_MAX_PCT)
+    expect(nudgePlanPct(78, 5)).toBe(SPLIT_MAX_PCT)
+  })
+
+  it('clamps at the bottom of the band', () => {
+    expect(nudgePlanPct(SPLIT_MIN_PCT, -5)).toBe(SPLIT_MIN_PCT)
+    expect(nudgePlanPct(22, -5)).toBe(SPLIT_MIN_PCT)
+  })
+
+  it('rounds a fractional result to a whole percent', () => {
+    expect(nudgePlanPct(45.4, 0)).toBe(45)
+    expect(nudgePlanPct(45.6, 0)).toBe(46)
+  })
+
+  it('falls back to the default when the current share is not a number', () => {
+    expect(nudgePlanPct(NaN, 5)).toBe(SPLIT_DEFAULT_PCT)
+  })
+
+  it('stays inside the band after repeated nudges in one direction', () => {
+    let pct = SPLIT_DEFAULT_PCT
+    for (let i = 0; i < 20; i += 1) pct = nudgePlanPct(pct, 5)
+    expect(pct).toBe(SPLIT_MAX_PCT)
+    pct = SPLIT_DEFAULT_PCT
+    for (let i = 0; i < 20; i += 1) pct = nudgePlanPct(pct, -5)
+    expect(pct).toBe(SPLIT_MIN_PCT)
   })
 })
 
