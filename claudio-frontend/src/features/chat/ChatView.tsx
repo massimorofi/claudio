@@ -23,12 +23,14 @@ import WorkflowPanel from './WorkflowPanel'
 import PlanPanel from './PlanPanel'
 import ContextGauge from './ContextGauge'
 import WorkspacePicker, { WorkspaceBadge } from './WorkspacePicker'
+import {
+  SPLIT_DEFAULT_PCT,
+  clampPlanPct,
+  readStoredPlanPct,
+  storePlanPct,
+  splitStyles,
+} from './planSplit'
 
-// localStorage key holding the sidebar split ratio (plan panel height, in %).
-const PLAN_SPLIT_KEY = 'claudio.planSplitPct'
-const SPLIT_MIN_PCT = 20
-const SPLIT_MAX_PCT = 80
-const SPLIT_DEFAULT_PCT = 45
 // localStorage key remembering whether the chat sidebar is collapsed.
 const CHAT_SIDEBAR_COLLAPSED_KEY = 'claudio.chatSidebar.collapsed'
 import CompletionStatus from './CompletionStatus'
@@ -69,15 +71,16 @@ export default function ChatView() {
   // plan panel's share of the split, in percent.
   const [planPct, setPlanPct] = useState<number>(() => {
     try {
-      const saved = Number(localStorage.getItem(PLAN_SPLIT_KEY))
-      if (Number.isFinite(saved) && saved >= SPLIT_MIN_PCT && saved <= SPLIT_MAX_PCT) {
-        return saved
-      }
+      return readStoredPlanPct((k) => localStorage.getItem(k))
     } catch {
       /* storage unavailable (private mode); fall through to the default */
     }
     return SPLIT_DEFAULT_PCT
   })
+  // flexGrow / flexShrink / flexBasis / minHeight for the two panes, derived
+  // from planPct by the shared planSplit module (flexBasis '0%' is what makes
+  // the divider actually track the pointer regardless of pane content height).
+  const styles = splitStyles(planPct)
   const splitRef = useRef<HTMLDivElement>(null)
   const draggingRef = useRef(false)
   // Whether the chat sidebar is collapsed to a thin strip, mirroring the app's
@@ -102,11 +105,7 @@ export default function ChatView() {
     })
 
   useEffect(() => {
-    try {
-      localStorage.setItem(PLAN_SPLIT_KEY, String(planPct))
-    } catch {
-      /* non-fatal: the split just won't be remembered */
-    }
+    storePlanPct((k, v) => localStorage.setItem(k, v), planPct)
   }, [planPct])
 
   const onSplitDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -123,7 +122,7 @@ export default function ChatView() {
     if (!box || box.height === 0) return
     // The plan panel sits at the bottom, so its share grows as the pointer moves up.
     const pct = ((box.bottom - e.clientY) / box.height) * 100
-    setPlanPct(Math.min(SPLIT_MAX_PCT, Math.max(SPLIT_MIN_PCT, pct)))
+    setPlanPct(clampPlanPct(pct))
   }
 
   const onSplitUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -441,7 +440,7 @@ export default function ChatView() {
               {/* Top panel: session list */}
               <div
                 className="scroll-thin min-h-0 overflow-y-auto px-2 pb-3 space-y-1"
-                style={{ flexGrow: 100 - planPct }}
+                style={styles.sessions}
               >
                 {(sessionsQ.data?.sessions ?? []).map((s) => (
                   <div
@@ -480,7 +479,7 @@ export default function ChatView() {
               {/* Bottom panel: current plan */}
               <div
                 className="min-h-0 bg-black/[0.015]"
-                style={{ flexGrow: planPct }}
+                style={styles.plan}
               >
                 <PlanPanel items={state.plan} streaming={state.streaming} />
               </div>
