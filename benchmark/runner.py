@@ -95,14 +95,26 @@ def _as_task(obj: dict[str, Any]) -> Task:
     tid = str(obj.get("id") or obj.get("task_id") or "").strip()
     if not tid:
         raise ValueError(f"task entry without id: {obj!r}")
-    verify = obj.get("verify") or obj.get("verify_command") or "test -f BENCHMARK_SOLUTION.md"
-    timeout = obj.get("timeout_s") or obj.get("timeout") or DEFAULT_TIMEOUT_S
+    verify = (
+        obj.get("verify")
+        or obj.get("verify_command")
+        or obj.get("verification")
+        or "test -f BENCHMARK_SOLUTION.md"
+    )
+    timeout = (
+        obj.get("timeout_s")
+        or obj.get("timeout")
+        or obj.get("max_seconds")
+        or DEFAULT_TIMEOUT_S
+    )
+    fixture_dir = str(obj.get("fixture_dir") or obj.get("fixture") or "")
+    fixture = Path(fixture_dir).name if fixture_dir else str(obj.get("fixture") or "")
     return Task(
         id=tid,
         prompt=str(obj.get("prompt") or f"Resolve benchmark task {tid}."),
         verify=str(verify),
         timeout_s=float(timeout),
-        fixture=str(obj.get("fixture") or ""),
+        fixture=fixture,
         target=str(obj.get("target") or "."),
         seed_files={str(k): str(v) for k, v in (obj.get("seed_files") or {}).items()},
         solution_files={str(k): str(v) for k, v in (obj.get("solution_files") or {}).items()},
@@ -445,7 +457,8 @@ def real_argv(name: str, task: Task, sandbox: Path, cap: dict[str, dict[str, Any
         binary = str(info.get("binary") or "claude")
         if not shutil.which(binary):
             return None
-        argv = [binary, "-p", task.prompt, "--output-format", "stream-json", "--verbose"]
+        prompt = f"Working directory: {sandbox}\n\n{task.prompt}"
+        argv = [binary, "-p", prompt, "--output-format", "stream-json", "--verbose"]
         if info.get("model"):
             argv += ["--model", str(info["model"])]
         argv += ["--permission-mode", str(info.get("permission_mode", "acceptEdits"))]
@@ -454,7 +467,8 @@ def real_argv(name: str, task: Task, sandbox: Path, cap: dict[str, dict[str, Any
         binary = str(info.get("binary") or "opencode")
         if not shutil.which(binary):
             return None
-        argv = [binary, "run", task.prompt, "--format", "json", "--thinking"]
+        prompt = f"Working directory: {sandbox}\n\n{task.prompt}"
+        argv = [binary, "run", prompt, "--format", "json", "--thinking"]
         if info.get("model"):
             argv += ["-m", str(info["model"])]
         return argv
@@ -478,28 +492,73 @@ def real_argv(name: str, task: Task, sandbox: Path, cap: dict[str, dict[str, Any
 # timeout is enforced the same way as for the CLI engines. Any failure exits
 # non-zero, which makes the runner downgrade that backend to the stub.
 _ADK_DRIVER_SRC = r"""
-import json, os, sys
+import asyncio, json, os, sys
 
 prompt = sys.argv[1] if len(sys.argv) > 1 else ""
 try:
     from google.adk.agents import Agent
     from google.adk.runners import InMemoryRunner
-    from google.adk.sessions import InMemorySessionService
 except Exception as exc:  # missing/incompatible ADK
     print(json.dumps({"type": "error", "code": "import_error", "message": str(exc)}))
     sys.exit(3)
 
-model = os.environ.get("CLAUDIO_BENCH_ADK_MODEL", "gemini-2.0-flash")
-try:
-    agent = Agent(name="claudio_bench", model=model, instruction=prompt)
-    runner = InMemoryRunner(agent=agent, app_name="claudio_bench",
-                            session_service=InMemorySessionService())
-    session = runner.session_service.create_session_sync(app_name="claudio_bench", user_id="bench")
+async def main():
+    base_url = (os.environ.get("OPENAI_BASE_URL") or "").strip().rstrip("/")
+    if base_url and not base_url.lower().endswith("/v1"):
+        base_url += "/v1"
+    api_key = os.environ.get("OPENAI_API_KEY") or "local"
+    model_name = os.environ.get("CLAUDIO_BENCH_ADK_MODEL") or os.environ.get("CLAUDIO__LLM__MODEL")
+    if not model_name:
+        raise RuntimeError("CLAUDIO_BENCH_ADK_MODEL or CLAUDIO__LLM__MODEL is required")
+    if not base_url:
+        raise RuntimeError("OPENAI_BASE_URL is required")
+
     from google.genai import types
-    for ev in runner.run_new(user_id="bench", session_id=session.id,
-                             new_message=types.Content(role="user", parts=[types.Part(text=prompt)])):
+    from claudio_backend.engine.reasoning_llm import ReasoningOpenAILlm, make_openai_client
+
+    def read_file(path: str) -> str:
+        resolved = os.path.abspath(os.path.join(os.getcwd(), path))
+        with open(resolved, "r", encoding="utf-8") as handle:
+            return handle.read()
+
+    def write_file(path: str, content: str) -> str:
+        resolved = os.path.abspath(os.path.join(os.getcwd(), path))
+        os.makedirs(os.path.dirname(resolved), exist_ok=True)
+        with open(resolved, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        return resolved
+
+    def run_shell(command: str) -> str:
+        import subprocess
+        proc = subprocess.run(command, shell=True, cwd=os.getcwd(), capture_output=True, text=True, timeout=30)
+        return (proc.stdout + proc.stderr).strip()
+
+    model = ReasoningOpenAILlm(
+        model=model_name,
+        base_url=base_url,
+        api_key=api_key,
+        max_tokens=int(os.environ.get("CLAUDIO_BENCH_ADK_MAX_TOKENS", "4096")),
+        client=make_openai_client(base_url, api_key, None),
+    )
+    sandbox_prompt = "Working directory: " + os.getcwd() + "\n\n" + prompt
+    agent = Agent(
+        name="claudio_bench",
+        model=model,
+        instruction=sandbox_prompt,
+        tools=[read_file, write_file, run_shell],
+    )
+    runner = InMemoryRunner(agent=agent, app_name="claudio_bench")
+    session = await runner.session_service.create_session(app_name="claudio_bench", user_id="bench")
+    async for ev in runner.run_async(
+        user_id="bench",
+        session_id=session.id,
+        new_message=types.Content(role="user", parts=[types.Part(text=prompt)]),
+    ):
         print(json.dumps({"type": "adk_event", "author": getattr(ev, "author", None),
                           "content": str(getattr(ev, "content", ""))[:2000]}, default=str))
+
+try:
+    asyncio.run(main())
 except Exception as exc:  # no endpoint / bad config -> let the runner fall back
     print(json.dumps({"type": "error", "code": "adk_run_failed", "message": str(exc)[:500]}))
     sys.exit(4)

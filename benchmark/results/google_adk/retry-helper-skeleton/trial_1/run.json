@@ -1,28 +1,38 @@
 {
   "backend": "google_adk",
-  "duration_s": 0.46,
+  "changed_files": [
+    "BENCHMARK_SOLUTION.md",
+    "app/__pycache__/__init__.cpython-314.pyc",
+    "app/__pycache__/retry.cpython-314.pyc",
+    "tests/__pycache__/test_retry.cpython-314-pytest-9.0.2.pyc"
+  ],
+  "diff_lines": 21,
+  "duration_s": 0.21,
+  "engine_exit_code": 0,
   "engine_mode": "stub",
   "errors": {
-    "command_errors": 1,
-    "retries": 1,
+    "command_errors": 0,
+    "retries": 0,
     "timeouts": 0,
-    "tool_errors": 1
+    "tool_errors": 0
   },
   "exit_status": "ok",
-  "sandbox": "/tmp/claudio-bench-google_adk-retry-helper-skeleton-t1-8yalekh7",
-  "schema_keys_ok": true,
-  "session_lines": 8,
+  "notes": [],
+  "sandbox_outside_repo": true,
+  "seeded_from": "fixtures/retry-helper-skeleton",
+  "session_events": 9,
   "task_id": "retry-helper-skeleton",
   "timed_out": false,
   "timeout_s": 600.0,
   "tokens": {
-    "cache_read": 962,
-    "cache_write": 146,
-    "input": 1242,
-    "output": 245,
-    "total": 2595
+    "cache_read": 680,
+    "cache_write": 0,
+    "input": 2366,
+    "output": 1052,
+    "total": 4098
   },
   "trial": 1,
-  "verification_command": "python3 -m pytest -q -p no:cacheprovider tests/test_retry.py",
-  "verification_passed": true
+  "verification_passed": false,
+  "verify_command": "python3 -m pytest -q -p no:cacheprovider tests/test_retry.py",
+  "verify_exit_code": 1
 }

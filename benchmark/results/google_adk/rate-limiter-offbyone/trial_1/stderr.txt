@@ -1,0 +1,4 @@
+/run/media/briggen/DEV/code/ai/claudio/claudio-backend/.venv/lib/python3.11/site-packages/google/adk/features/_feature_decorator.py:71: UserWarning: [EXPERIMENTAL] feature FeatureName.PLUGGABLE_AUTH is enabled.
+  check_feature_enabled()
+/run/media/briggen/DEV/code/ai/claudio/claudio-backend/.venv/lib/python3.11/site-packages/google/adk/models/llm_request.py:306: UserWarning: [EXPERIMENTAL] feature FeatureName.JSON_SCHEMA_FOR_FUNC_DECL is enabled.
+  declaration = tool._get_declaration()

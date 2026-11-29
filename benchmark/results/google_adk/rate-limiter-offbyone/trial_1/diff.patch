@@ -1,37 +1,56 @@
+diff --git a/app/__pycache__/rate_limiter.cpython-314.pyc b/app/__pycache__/rate_limiter.cpython-314.pyc
+index 4f64240..b1b8fa1 100644
+Binary files a/app/__pycache__/rate_limiter.cpython-314.pyc and b/app/__pycache__/rate_limiter.cpython-314.pyc differ
 diff --git a/app/rate_limiter.py b/app/rate_limiter.py
-index 2f28724..1c3d5d6 100644
+index 1c3d5d6..78435eb 100644
 --- a/app/rate_limiter.py
 +++ b/app/rate_limiter.py
-@@ -34,8 +34,7 @@ class RateLimiter:
+@@ -6,6 +6,13 @@ changing the public API or the tests.
+ 
+ import time
+ 
++# Tolerance used when comparing token counts. Refilling adds
++# ``elapsed * refill_per_sec`` on every call, so a bucket that has *just*
++# recovered enough tokens can hold e.g. 0.9999999999999999 instead of 1.0.
++# Comparing without a tolerance made ``allow()`` reject a request whose cost
++# equalled the tokens that were available (README defect 1).
++_EPS = 1e-9
++
+ 
+ class RateLimiter:
+     """Allow up to ``capacity`` requests, refilling continuously."""
+@@ -21,6 +28,10 @@ class RateLimiter:
+         self.tokens = float(capacity)
+         self._last = clock()
+ 
++    def _tolerance(self):
++        """Absolute slack used for token comparisons, scaled to the bucket."""
++        return _EPS * max(1.0, self.capacity)
++
+     def _refill(self):
+         now = self.clock()
+         elapsed = now - self._last
+@@ -34,8 +45,11 @@ class RateLimiter:
          self._refill()
          if cost > self.capacity:
              return False
--        # BUG (off-by-one): a bucket holding exactly ``cost`` tokens is rejected.
--        if self.tokens > cost:
-+        if self.tokens >= cost:
-             self.tokens -= cost
+-        if self.tokens >= cost:
+-            self.tokens -= cost
++        # ``>=`` (not ``>``): a request costing exactly the tokens on hand is
++        # served, so a fresh capacity=3 bucket lets through three requests.
++        # The tolerance absorbs floating-point drift from repeated refills.
++        if self.tokens + self._tolerance() >= cost:
++            self.tokens = max(0.0, self.tokens - cost)
              return True
          return False
-@@ -46,5 +45,4 @@ class RateLimiter:
+ 
+@@ -43,6 +57,8 @@ class RateLimiter:
+         """Seconds to wait until ``cost`` tokens are available."""
+         self._refill()
          missing = cost - self.tokens
-         if missing <= 0:
+-        if missing <= 0:
++        if missing <= self._tolerance():
              return 0.0
--        # BUG: divides by the bucket size instead of the refill rate.
--        return missing / self.capacity
-+        return missing / self.refill_per_sec
-diff --git a/session.jsonl b/session.jsonl
-new file mode 100644
-index 0000000..085896b
---- /dev/null
-+++ b/session.jsonl
-@@ -0,0 +1,10 @@
-+{"backend":"google_adk","engine_mode":"stub","model":"claudio-stub-1","session_id":"stub-98d3cfa45f915687","task_id":"rate-limiter-offbyone","trial":1,"type":"init"}
-+{"input":{"command":"python3 -m pytest -q -p no:cacheprovider tests/test_rate_limiter.py"},"name":"run_command","type":"tool_call"}
-+{"chars":0,"exit_code":1,"is_error":true,"name":"run_command","type":"tool_result"}
-+{"attempt":1,"reason":"verification failed on the seed","type":"retry"}
-+{"input":{"path":"app/rate_limiter.py"},"name":"edit_file","seq":1,"type":"tool_call"}
-+{"chars":31,"is_error":false,"name":"edit_file","seq":2,"type":"tool_result"}
-+{"input":{"path":"app/rate_limiter.py"},"name":"edit_file","seq":3,"type":"tool_call"}
-+{"chars":44,"is_error":false,"name":"edit_file","seq":4,"type":"tool_result"}
-+{"cache_creation_input_tokens":71,"cache_read_input_tokens":1425,"input_tokens":1318,"output_tokens":296,"type":"usage"}
-+{"duration_ms":0,"is_error":false,"num_turns":4,"result":"stub solution applied for rate-limiter-offbyone","session_id":"stub-98d3cfa45f915687","subtype":"success","type":"result"}
++        # Divide by the refill rate (tokens per second), never by the bucket
++        # size: capacity=4 with refill_per_sec=2 needs 0.5 s per token.
+         return missing / self.refill_per_sec

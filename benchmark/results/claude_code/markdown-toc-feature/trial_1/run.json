@@ -1,28 +1,38 @@
 {
   "backend": "claude_code",
-  "duration_s": 0.467,
+  "changed_files": [
+    "BENCHMARK_SOLUTION.md",
+    "app/__pycache__/__init__.cpython-314.pyc",
+    "app/__pycache__/toc.cpython-314.pyc",
+    "tests/__pycache__/test_toc.cpython-314-pytest-9.0.2.pyc"
+  ],
+  "diff_lines": 21,
+  "duration_s": 0.214,
+  "engine_exit_code": 0,
   "engine_mode": "stub",
   "errors": {
-    "command_errors": 1,
-    "retries": 1,
+    "command_errors": 0,
+    "retries": 0,
     "timeouts": 0,
-    "tool_errors": 1
+    "tool_errors": 0
   },
   "exit_status": "ok",
-  "sandbox": "/tmp/claudio-bench-claude_code-markdown-toc-feature-t1-14kbro1x",
-  "schema_keys_ok": true,
-  "session_lines": 8,
+  "notes": [],
+  "sandbox_outside_repo": true,
+  "seeded_from": "fixtures/markdown-toc-feature",
+  "session_events": 9,
   "task_id": "markdown-toc-feature",
   "timed_out": false,
   "timeout_s": 600.0,
   "tokens": {
-    "cache_read": 1535,
-    "cache_write": 68,
-    "input": 1254,
-    "output": 282,
-    "total": 3139
+    "cache_read": 848,
+    "cache_write": 0,
+    "input": 1128,
+    "output": 306,
+    "total": 2282
   },
   "trial": 1,
-  "verification_command": "python3 -m pytest -q -p no:cacheprovider tests/test_toc.py",
-  "verification_passed": true
+  "verification_passed": false,
+  "verify_command": "python3 -m pytest -q -p no:cacheprovider tests/test_toc.py",
+  "verify_exit_code": 1
 }

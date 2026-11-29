@@ -1,26 +1,132 @@
 {
   "backends": {
     "claude_code": {
-      "argv": "claude -p <prompt> --output-format stream-json",
-      "available": false,
+      "available": true,
       "binary": "claude",
-      "engine_mode": "stub",
-      "reason": "claude binary not on PATH"
+      "binary_env": "CLAUDIO__ENGINE__CLAUDE_CODE__BINARY",
+      "binary_path": "/home/briggen/.local/bin/claude",
+      "config_field": "engine.claude_code.binary",
+      "driver": "CLI (claude -p --output-format stream-json)",
+      "env_vars": {
+        "optional": [
+          "ANTHROPIC_BASE_URL",
+          "CLAUDIO__ENGINE__CLAUDE_CODE__ALLOW_OPENAI_ENDPOINT",
+          "CLAUDIO_ENGINE"
+        ],
+        "present": [
+          "ANTHROPIC_API_KEY",
+          "ANTHROPIC_BASE_URL",
+          "CLAUDIO_ENGINE",
+          "CLAUDIO__LLM__API_KEY"
+        ],
+        "required": [
+          "ANTHROPIC_API_KEY",
+          "ANTHROPIC_AUTH_TOKEN",
+          "CLAUDIO__LLM__API_KEY"
+        ],
+        "required_present": [
+          "ANTHROPIC_API_KEY",
+          "CLAUDIO__LLM__API_KEY"
+        ]
+      },
+      "fallback": "none",
+      "kind": "claude_code",
+      "missing": [],
+      "name": "claude_code",
+      "prerequisites": [
+        "binary 'claude' on PATH",
+        "one of ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, CLAUDIO__LLM__API_KEY set to a non-empty value"
+      ],
+      "reason": "all prerequisites satisfied"
     },
     "google_adk": {
-      "argv": "in-process google.adk runner",
-      "available": false,
+      "available": true,
       "binary": null,
-      "engine_mode": "stub",
-      "reason": "google-adk importable but in-process runs need a reachable model endpoint; set CLAUDIO_BENCH_ALLOW_REAL=1 to enable"
+      "binary_env": null,
+      "binary_path": null,
+      "config_field": "engine.kind (default)",
+      "driver": "library (google-adk)",
+      "env_vars": {
+        "optional": [
+          "OPENAI_BASE_URL",
+          "ANTHROPIC_BASE_URL",
+          "CLAUDIO_ENGINE"
+        ],
+        "present": [
+          "ANTHROPIC_API_KEY",
+          "ANTHROPIC_BASE_URL",
+          "CLAUDIO_ENGINE",
+          "CLAUDIO__LLM__API_KEY",
+          "OPENAI_API_KEY",
+          "OPENAI_BASE_URL"
+        ],
+        "required": [
+          "CLAUDIO__LLM__API_KEY",
+          "ANTHROPIC_API_KEY",
+          "OPENAI_API_KEY"
+        ],
+        "required_present": [
+          "CLAUDIO__LLM__API_KEY",
+          "ANTHROPIC_API_KEY",
+          "OPENAI_API_KEY"
+        ]
+      },
+      "fallback": "none",
+      "kind": "adk",
+      "missing": [],
+      "name": "google_adk",
+      "prerequisites": [
+        "python module 'google.adk' importable",
+        "one of CLAUDIO__LLM__API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY set to a non-empty value"
+      ],
+      "reason": "all prerequisites satisfied"
     },
     "opencode": {
-      "argv": "opencode run <prompt> --format json",
-      "available": false,
+      "available": true,
       "binary": "opencode",
-      "engine_mode": "stub",
-      "reason": "opencode binary not on PATH"
+      "binary_env": "CLAUDIO__ENGINE__OPENCODE__BINARY",
+      "binary_path": "/home/briggen/.opencode/bin/opencode",
+      "config_field": "engine.opencode.binary",
+      "driver": "CLI (opencode run -m <provider>/<model>)",
+      "env_vars": {
+        "optional": [
+          "OPENAI_BASE_URL",
+          "CLAUDIO_ENGINE"
+        ],
+        "present": [
+          "CLAUDIO_ENGINE",
+          "CLAUDIO__LLM__API_KEY",
+          "OPENAI_API_KEY",
+          "OPENAI_BASE_URL"
+        ],
+        "required": [
+          "OPENAI_API_KEY",
+          "OPENAI_AUTH_TOKEN",
+          "CLAUDIO__LLM__API_KEY"
+        ],
+        "required_present": [
+          "OPENAI_API_KEY",
+          "CLAUDIO__LLM__API_KEY"
+        ]
+      },
+      "fallback": "none",
+      "kind": "opencode",
+      "missing": [],
+      "name": "opencode",
+      "prerequisites": [
+        "binary 'opencode' on PATH",
+        "one of OPENAI_API_KEY, OPENAI_AUTH_TOKEN, CLAUDIO__LLM__API_KEY set to a non-empty value"
+      ],
+      "reason": "all prerequisites satisfied"
     }
   },
-  "generated_by": "benchmark/runner.py --probe-capability"
+  "generated_at": "2026-11-29T18:29:54Z",
+  "notes": [
+    "Probes are offline: PATH lookups, importable-module lookups and environment variables only. No network call and no CLI subprocess.",
+    "A backend is 'available' only when its binary/module prerequisite and at least one credential env var are present; credentials are never validated against a live endpoint.",
+    "Values are read from the environment of this process unless an explicit environ mapping is passed to probe_all()/build_capability().",
+    "3 of 3 backends are runnable in this environment: google_adk, claude_code, opencode.",
+    "Regenerate with: python3 benchmark/capability.py (idempotent - only generated_at changes)."
+  ],
+  "python": "3.11.16"
 }

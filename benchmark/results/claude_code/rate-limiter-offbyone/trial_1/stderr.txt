@@ -1,0 +1,1 @@
+[claude-code:unrecognized_model] {"model":"halogen-qwen3.8-flash-next","query_source":"sdk"}
