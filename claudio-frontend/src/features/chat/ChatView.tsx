@@ -470,7 +470,7 @@ export default function ChatView() {
                 onPointerMove={onSplitMove}
                 onPointerUp={onSplitUp}
                 onPointerCancel={onSplitUp}
-                className="relative h-2 shrink-0 cursor-row-resize bg-black/[0.03] hover:bg-brand/20"
+                className="relative h-2 shrink-0 cursor-row-resize touch-none bg-black/[0.03] hover:bg-brand/20"
                 title="Drag to resize"
               >
                 <div className="absolute left-1/2 top-1/2 h-0.5 w-10 -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/15" />
@@ -478,7 +478,7 @@ export default function ChatView() {
 
               {/* Bottom panel: current plan */}
               <div
-                className="min-h-0 bg-black/[0.015]"
+                className="min-h-0 overflow-hidden bg-black/[0.015]"
                 style={styles.plan}
               >
                 <PlanPanel items={state.plan} streaming={state.streaming} />
@@ -577,7 +577,7 @@ export default function ChatView() {
               ))}
             </div>
             {state.plan && state.plan.length > 0 && (
-              <div className="h-56 border-t border-black/10 bg-black/[0.015]">
+              <div className="h-56 overflow-hidden border-t border-black/10 bg-black/[0.015]">
                 <PlanPanel items={state.plan} streaming={state.streaming} />
               </div>
             )}
