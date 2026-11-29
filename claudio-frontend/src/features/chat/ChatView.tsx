@@ -23,14 +23,22 @@ import WorkflowPanel from './WorkflowPanel'
 import PlanPanel from './PlanPanel'
 import ContextGauge from './ContextGauge'
 import WorkspacePicker, { WorkspaceBadge } from './WorkspacePicker'
+import {
+  SPLIT_DEFAULT_PCT,
+  SPLIT_MAX_PCT,
+  SPLIT_MIN_PCT,
+  clampPlanPct,
+  nudgePlanPct,
+  readStoredPlanPct,
+  storePlanPct,
+  splitStyles,
+} from './planSplit'
 
-// localStorage key holding the sidebar split ratio (plan panel height, in %).
-const PLAN_SPLIT_KEY = 'claudio.planSplitPct'
-const SPLIT_MIN_PCT = 20
-const SPLIT_MAX_PCT = 80
-const SPLIT_DEFAULT_PCT = 45
 // localStorage key remembering whether the chat sidebar is collapsed.
 const CHAT_SIDEBAR_COLLAPSED_KEY = 'claudio.chatSidebar.collapsed'
+
+/** Keyboard resize step for the divider, in percentage points. */
+const SPLIT_KEY_STEP_PCT = 5
 import CompletionStatus from './CompletionStatus'
 import ApprovalCard from './ApprovalCard'
 
@@ -69,15 +77,16 @@ export default function ChatView() {
   // plan panel's share of the split, in percent.
   const [planPct, setPlanPct] = useState<number>(() => {
     try {
-      const saved = Number(localStorage.getItem(PLAN_SPLIT_KEY))
-      if (Number.isFinite(saved) && saved >= SPLIT_MIN_PCT && saved <= SPLIT_MAX_PCT) {
-        return saved
-      }
+      return readStoredPlanPct((k) => localStorage.getItem(k))
     } catch {
       /* storage unavailable (private mode); fall through to the default */
     }
     return SPLIT_DEFAULT_PCT
   })
+  // flexGrow / flexShrink / flexBasis / minHeight for the two panes, derived
+  // from planPct by the shared planSplit module (flexBasis '0%' is what makes
+  // the divider actually track the pointer regardless of pane content height).
+  const styles = splitStyles(planPct)
   const splitRef = useRef<HTMLDivElement>(null)
   const draggingRef = useRef(false)
   // Whether the chat sidebar is collapsed to a thin strip, mirroring the app's
@@ -102,11 +111,7 @@ export default function ChatView() {
     })
 
   useEffect(() => {
-    try {
-      localStorage.setItem(PLAN_SPLIT_KEY, String(planPct))
-    } catch {
-      /* non-fatal: the split just won't be remembered */
-    }
+    storePlanPct((k, v) => localStorage.setItem(k, v), planPct)
   }, [planPct])
 
   const onSplitDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -123,7 +128,7 @@ export default function ChatView() {
     if (!box || box.height === 0) return
     // The plan panel sits at the bottom, so its share grows as the pointer moves up.
     const pct = ((box.bottom - e.clientY) / box.height) * 100
-    setPlanPct(Math.min(SPLIT_MAX_PCT, Math.max(SPLIT_MIN_PCT, pct)))
+    setPlanPct(clampPlanPct(pct))
   }
 
   const onSplitUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -135,6 +140,22 @@ export default function ChatView() {
       /* capture may already be gone; nothing to release */
     }
   }
+
+  // Keyboard equivalent of dragging the divider. ArrowUp grows the plan panel
+  // (the plan sits at the bottom, so "up" matches the pointer direction),
+  // ArrowDown shrinks it. preventDefault stops the page from scrolling instead.
+  const onSplitKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      setPlanPct((p) => nudgePlanPct(p, SPLIT_KEY_STEP_PCT))
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      setPlanPct((p) => nudgePlanPct(p, -SPLIT_KEY_STEP_PCT))
+    }
+  }
+
+  // Double-click resets the split to its default share.
+  const onSplitReset = () => setPlanPct(SPLIT_DEFAULT_PCT)
 
   const {
     state,
@@ -441,7 +462,7 @@ export default function ChatView() {
               {/* Top panel: session list */}
               <div
                 className="scroll-thin min-h-0 overflow-y-auto px-2 pb-3 space-y-1"
-                style={{ flexGrow: 100 - planPct }}
+                style={styles.sessions}
               >
                 {(sessionsQ.data?.sessions ?? []).map((s) => (
                   <div
@@ -467,20 +488,29 @@ export default function ChatView() {
 
               {/* Draggable divider */}
               <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Resize plan panel"
+                aria-valuenow={Math.round(planPct)}
+                aria-valuemin={SPLIT_MIN_PCT}
+                aria-valuemax={SPLIT_MAX_PCT}
+                tabIndex={0}
                 onPointerDown={onSplitDown}
                 onPointerMove={onSplitMove}
                 onPointerUp={onSplitUp}
                 onPointerCancel={onSplitUp}
-                className="relative h-2 shrink-0 cursor-row-resize bg-black/[0.03] hover:bg-brand/20"
-                title="Drag to resize"
+                onKeyDown={onSplitKeyDown}
+                onDoubleClick={onSplitReset}
+                className="relative h-2 shrink-0 cursor-row-resize touch-none bg-black/[0.03] hover:bg-brand/20 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand/60"
+                title="Drag to resize · arrows to nudge · double-click to reset"
               >
                 <div className="absolute left-1/2 top-1/2 h-0.5 w-10 -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/15" />
               </div>
 
               {/* Bottom panel: current plan */}
               <div
-                className="min-h-0 bg-black/[0.015]"
-                style={{ flexGrow: planPct }}
+                className="min-h-0 overflow-hidden bg-black/[0.015]"
+                style={styles.plan}
               >
                 <PlanPanel items={state.plan} streaming={state.streaming} />
               </div>
@@ -578,7 +608,7 @@ export default function ChatView() {
               ))}
             </div>
             {state.plan && state.plan.length > 0 && (
-              <div className="h-56 border-t border-black/10 bg-black/[0.015]">
+              <div className="h-56 overflow-hidden border-t border-black/10 bg-black/[0.015]">
                 <PlanPanel items={state.plan} streaming={state.streaming} />
               </div>
             )}
