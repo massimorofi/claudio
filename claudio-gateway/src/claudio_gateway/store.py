@@ -536,24 +536,33 @@ class GatewayStore:
         *,
         now: datetime | None = None,
         lease_seconds: float = 60.0,
+        platform: str | None = None,
     ) -> OutboxRow | None:
         """Atomically move one due row ``pending``/``failed`` -> ``in_progress``.
 
         ``attempt_count`` is incremented here, so a crash mid-delivery still
         counts as an attempt and the row eventually dead-letters instead of
         looping forever.
+
+        ``platform`` restricts the claim to one platform, which lets the delivery
+        worker respect a per-platform rate limit without burning attempts on
+        rows it is not allowed to send yet.
         """
         moment = now or _now()
+        sql = (
+            "SELECT * FROM outbox "
+            "WHERE (state IN ('pending','failed') "
+            "       AND (next_attempt_at IS NULL OR next_attempt_at <= ?)) "
+        )
+        params: list[Any] = [_iso(moment)]
+        if platform is not None:
+            sql += "AND platform=? "
+            params.append(str(platform))
+        sql += "ORDER BY next_attempt_at IS NULL, next_attempt_at, id LIMIT 1"
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
-                row = self._conn.execute(
-                    "SELECT * FROM outbox "
-                    "WHERE (state IN ('pending','failed') "
-                    "       AND (next_attempt_at IS NULL OR next_attempt_at <= ?)) "
-                    "ORDER BY next_attempt_at IS NULL, next_attempt_at, id LIMIT 1",
-                    (_iso(moment),),
-                ).fetchone()
+                row = self._conn.execute(sql, params).fetchone()
                 if row is None:
                     self._conn.execute("COMMIT")
                     return None
@@ -665,6 +674,48 @@ class GatewayStore:
             (_iso(now or _now()), _iso(now or _now())),
         )
         return cursor.rowcount
+
+    def release_outbox(
+        self,
+        outbox_id: int,
+        *,
+        next_attempt_at: datetime | str | None = None,
+        error: str | None = None,
+        now: datetime | None = None,
+    ) -> OutboxRow:
+        """Give a claimed row back to ``pending`` without counting an attempt.
+
+        The delivery worker uses this when a row is *not* attempted at all (for
+        example its platform rate limit has no budget left), so throttling never
+        consumes one of the row's real delivery attempts.
+        """
+        moment = now or _now()
+        due = _iso(_coerce_dt(next_attempt_at)) if next_attempt_at is not None else None
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = self._conn.execute(
+                    "UPDATE outbox SET state='pending', "
+                    "attempt_count=MAX(attempt_count-1, 0), "
+                    "lease_expires_at=NULL, "
+                    "next_attempt_at=COALESCE(?, next_attempt_at), "
+                    "last_error=COALESCE(?, last_error), updated_at=? "
+                    "WHERE id=? AND state='in_progress'",
+                    (due, error, _iso(moment), int(outbox_id)),
+                )
+                if cursor.rowcount != 1:
+                    self._conn.execute("ROLLBACK")
+                    raise StoreError(
+                        f"outbox row {outbox_id} is not in progress and cannot be released"
+                    )
+                row = self._conn.execute(
+                    "SELECT * FROM outbox WHERE id=?", (int(outbox_id),)
+                ).fetchone()
+                self._conn.execute("COMMIT")
+                return _row_from_record(row)
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
 
     def get_outbox(self, outbox_id: int) -> OutboxRow | None:
         row = self._fetchone("SELECT * FROM outbox WHERE id=?", (outbox_id,))
