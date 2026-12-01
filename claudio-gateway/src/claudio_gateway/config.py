@@ -167,6 +167,10 @@ class ClaudioSettings:
     timeout_seconds: float = 30.0
     connect_timeout_seconds: float = 10.0
     request_max_attempts: int = 3
+    #: How strictly ``--healthcheck`` proves the API is reachable:
+    #: ``http`` (must answer a request), ``tcp`` (must accept a connection) or
+    #: ``resolve`` (hostname must resolve; for offline/CI and co-started stacks).
+    healthcheck_mode: str = "http"
 
     def url_for(self, path: str) -> str:
         return self.base_url.rstrip("/") + "/" + path.lstrip("/")
@@ -491,11 +495,22 @@ def _build_claudio(
         raise ConfigError("timeout must be > 0", path="claudio.timeout_seconds")
     if attempts < 1:
         raise ConfigError("request_max_attempts must be >= 1", path="claudio.request_max_attempts")
+    healthcheck_mode = str(
+        env.get(ENV_PREFIX + "HEALTHCHECK_MODE")
+        or table.get("healthcheck_mode", "http")
+        or "http"
+    ).strip().lower()
+    if healthcheck_mode not in ("http", "tcp", "resolve"):
+        raise ConfigError(
+            "claudio.healthcheck_mode must be one of 'http', 'tcp' or 'resolve'",
+            path="claudio.healthcheck_mode",
+        )
     return ClaudioSettings(
         base_url=base_url,
         token=token,
         timeout_seconds=timeout,
         request_max_attempts=attempts,
+        healthcheck_mode=healthcheck_mode,
     )
 
 
