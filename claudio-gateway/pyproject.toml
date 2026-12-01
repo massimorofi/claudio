@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "claudio-gateway"
+version = "0.1.0"
+description = "Independently deployable messaging gateway that bridges chat platforms to Claudio."
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+dev = []
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+# Tests run on the stdlib runner only:
+#   cd claudio-gateway && PYTHONPATH=src python3 -m unittest discover -s tests/unit -t .
+# pytest is deliberately not required by this package.
+[tool.unittest]
+start-dir = "tests/unit"
