@@ -167,6 +167,82 @@ to ADK with `docker compose -f compose.yaml up -d --build agent` (no
 [doc/engine-setup.md](./doc/engine-setup.md); architecture of the pluggable
 engines: [doc/engines.md](./doc/engines.md).
 
+### E. Telegram bot (optional add-on)
+
+Telegram is served by the standalone **`claudio-gateway`** service, which talks
+to Claudio's public HTTP API. It is not part of `compose.yaml` and Claudio works
+without it. The gateway uses outbound `getUpdates` long polling, so it needs no
+public inbound port.
+
+**Create the bot:** message `@BotFather` → `/newbot` → copy the token
+(`123456789:AA...`). For groups, consider `/setprivacy` → Disable.
+
+**Create `gateway.toml`:**
+
+```toml
+[claudio]
+base_url = "http://127.0.0.1:8100/api"   # Docker/Compose: http://claudio:8000/api
+healthcheck_mode = "http"                 # "resolve" while co-starting
+
+[access]
+allowed_platform_accounts = ["claudio"]
+allowed_chat_ids   = { telegram = ["YOUR_USER_ID"] }
+allowed_sender_ids = { telegram = ["YOUR_USER_ID"] }
+group_chat_policy  = "mention_only"
+unauthorized_behavior = "deny"
+
+[database]
+data_dir = "/var/lib/claudio-gateway"
+
+[[adapters]]
+platform = "telegram"
+account = "claudio"
+enabled = true
+```
+
+Set the secrets from the environment; the Claudio token is the backend's
+`server.auth_token`:
+
+```bash
+export CLAUDIO_GATEWAY_CLAUDIO_TOKEN='<backend server.auth_token>'
+export CLAUDIO_GATEWAY_TELEGRAM_TOKEN='<BotFather token>'
+```
+
+**Find the IDs:** message the bot once, then open
+`https://api.telegram.org/bot<TOKEN>/getUpdates` and read
+`result[].message.from.id` / `result[].message.chat.id`. Private chat IDs equal
+the user ID; group IDs are negative. The account must be allowlisted and either
+the chat or sender must match.
+
+**Run it:**
+
+```bash
+cd claudio-gateway
+python3 -m pip install -e .
+python3 -m claudio_gateway.main --healthcheck --config gateway.toml
+python3 -m claudio_gateway --config gateway.toml
+```
+
+Docker, from the repository root:
+
+```bash
+docker build -f claudio-gateway/Dockerfile -t claudio-gateway:local .
+
+docker run --rm \
+  -v "$PWD/gateway.toml:/etc/claudio-gateway/gateway.toml:ro" \
+  -v claudio-gateway-data:/var/lib/claudio-gateway \
+  -e CLAUDIO_GATEWAY_CLAUDIO_TOKEN \
+  -e CLAUDIO_GATEWAY_TELEGRAM_TOKEN \
+  claudio-gateway:local
+```
+
+Run exactly **one gateway per bot token**; Telegram allows one long-polling
+consumer per token. Keep the data volume: it holds the Telegram offset, session
+bindings, and outbox. Delivery is at-least-once, so retries can rarely duplicate
+a Telegram message. See
+[claudio-gateway/README.md](./claudio-gateway/README.md) and
+[telegram.md](./claudio-gateway/docs/telegram.md).
+
 ---
 
 ## Components
@@ -176,6 +252,7 @@ engines: [doc/engines.md](./doc/engines.md).
 | **Core** | `claudio-core` | Framework-free: tools, storage, config, safety, event protocol, engine contract |
 | **Backend** | `claudio-backend` | Pluggable engines (ADK / OpenCode / Claude Code) + FastAPI + autonomous daemon |
 | **Frontend** | `claudio-frontend` | React SPA (chat, config, workspace, monitor, tasks, memory) |
+| **Gateway** | `claudio-gateway` | Optional Telegram bridge over the public API |
 | **VS Code** | `claudio-vscode` | Extension (chat + diffs + status bar) — *planned* |
 
 Architecture guarantees: [doc/architecture.md](./doc/architecture.md)
@@ -195,6 +272,7 @@ Architecture guarantees: [doc/architecture.md](./doc/architecture.md)
 | [configuration.md](./doc/configuration.md) | Single source for all config (env, yaml, secrets, engine, restart semantics) |
 | [skills.md](./doc/skills.md) | Skills directory, workspace paths, refresh workflow, authoring |
 | [docker.md](./doc/docker.md) | Docker operational runbook |
+| [claudio-gateway/README.md](./claudio-gateway/README.md) | Optional Telegram gateway: setup, delivery semantics, operations |
 
 
 ---
