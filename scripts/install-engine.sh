@@ -84,12 +84,12 @@ PY
 prompt() {
   local prompt="$1" default="${2:-}" secret="${3:-}" reply
   if [ -n "$default" ]; then
-    printf '%s [%s]: ' "$prompt" "$default"
+    printf '%s [%s]: ' "$prompt" "$default" >&2
   else
-    printf '%s: ' "$prompt"
+    printf '%s: ' "$prompt" >&2
   fi
   if [ "$secret" = "secret" ]; then
-    IFS= read -rs reply; echo
+    IFS= read -rs reply; echo >&2
   else
     IFS= read -r reply
   fi
@@ -124,7 +124,9 @@ if [ "$ENGINE" = "opencode" ]; then
   set_env "CLAUDIO__LLM__MODEL"    "$(prompt 'Model name' "${LLM_MODEL:-qwen3.5-4b}")"
   set_env "CLAUDIO_ENGINE" "opencode"
   # Pin the OpenCode CLI version baked into the image (do not use 'latest').
-  set_env "OPENCODE_VERSION" "$(prompt 'OpenCode CLI version to pin' '0.0.0-pin-me')"
+  OPENCODE_PIN="$(grep -E '^OPENCODE_VERSION=' "$ENV_FILE" | head -1 | cut -d= -f2-)"
+  [ "$OPENCODE_PIN" = "0.0.0-pin-me" ] && OPENCODE_PIN=""
+  set_env "OPENCODE_VERSION" "$(prompt 'OpenCode CLI version to pin' "${OPENCODE_PIN:-1.19.6}")"
 elif [ "$ENGINE" = "claude_code" ]; then
   log "Claude Code speaks the Anthropic Messages API (/v1/messages)."
   log "Give the Anthropic-compatible base URL + key. An OpenAI-only endpoint is"
