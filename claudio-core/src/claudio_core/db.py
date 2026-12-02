@@ -13,6 +13,8 @@ from typing import Any
 
 import aiosqlite
 
+from .session_index import FTS_TABLE as SESSION_MESSAGES_FTS_TABLE
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS claudio_sessions (
     id TEXT PRIMARY KEY,
@@ -29,7 +31,13 @@ CREATE TABLE IF NOT EXISTS claudio_sessions (
     todos TEXT NOT NULL DEFAULT '[]',
     learning_captured_entries INTEGER NOT NULL DEFAULT 0,
     workspace_dir TEXT NOT NULL DEFAULT '',
-    workspace_origin TEXT NOT NULL DEFAULT 'default'
+    workspace_origin TEXT NOT NULL DEFAULT 'default',
+    -- Frozen personal-memory snapshot taken at session creation. It is written
+    -- once and never rewritten by later memory mutations, so an already-running
+    -- session keeps the facts it started with while only newly created sessions
+    -- see edits. Kept separate from project instruction files (instructions.py)
+    -- so personal facts stay distinguishable in the composed prompt.
+    memory_snapshot TEXT NOT NULL DEFAULT ''
 );
 
 -- Workspace registry: the set of folders the user has made available to
@@ -293,6 +301,58 @@ CREATE TABLE IF NOT EXISTS claudio_consolidations (
     summary TEXT,
     report TEXT
 );
+
+-- ========================================================== personal memory --
+-- Profile-scoped personal facts. These are deliberately NOT the project
+-- instruction files (see instructions.py): a fact about the person is a
+-- separate source of truth from a project's CLAUDE.md. Every read and write is
+-- partitioned by profile_key, so two profiles can never see each other's rows.
+CREATE TABLE IF NOT EXISTS claudio_memory_entries (
+    id TEXT PRIMARY KEY,
+    profile_key TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'general',
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    expires_at TEXT,
+    source_session_id TEXT,
+    active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_entries_profile_active
+    ON claudio_memory_entries (profile_key, active);
+CREATE INDEX IF NOT EXISTS idx_memory_entries_profile_category
+    ON claudio_memory_entries (profile_key, category);
+
+-- Append-only journal: rows are never updated or deleted here. A removal is
+-- recorded as op='remove' and mirrored as active=0 on the entry; the entry row
+-- itself is never hard-deleted either.
+CREATE TABLE IF NOT EXISTS claudio_memory_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entry_id TEXT NOT NULL,
+    op TEXT NOT NULL CHECK (op IN ('add', 'patch', 'remove')),
+    actor TEXT NOT NULL,
+    source TEXT NOT NULL,
+    changed_at TEXT NOT NULL,
+    before_content TEXT,
+    after_content TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_audit_entry
+    ON claudio_memory_audit (entry_id);
+CREATE INDEX IF NOT EXISTS idx_memory_audit_changed_at
+    ON claudio_memory_audit (changed_at);
+
+-- Derived full-text index over human-visible session messages (user turns and
+-- assistant final replies only). This is a projection of the JSONL transcripts,
+-- not a mirror of a content table, so it carries its own key columns and keeps
+-- them UNINDEXED: a row is addressed by (session_id, message_id) and joins to
+-- claudio_sessions for title, created_at and workspace. Rebuilt and reconciled
+-- by claudio_core.session_index; the JSONL transcript stays the source of truth.
+CREATE VIRTUAL TABLE IF NOT EXISTS claudio_session_messages_fts
+    USING fts5(session_id UNINDEXED, message_id UNINDEXED, run_id UNINDEXED,
+               role UNINDEXED, created_at UNINDEXED, body,
+               tokenize = 'porter unicode61');
 """
 
 
@@ -381,6 +441,14 @@ class Database:
                 "ALTER TABLE claudio_sessions ADD COLUMN workspace_origin TEXT NOT NULL DEFAULT 'default'"
             )
             await self.conn.commit()
+        # Frozen personal-memory snapshot captured when the session was created.
+        # Existing sessions get the empty string, i.e. "no personal facts were
+        # injected", which is exactly their historical behaviour.
+        if "memory_snapshot" not in scols:
+            await self.conn.execute(
+                "ALTER TABLE claudio_sessions ADD COLUMN memory_snapshot TEXT NOT NULL DEFAULT ''"
+            )
+            await self.conn.commit()
         # Task types: 'prompt' (agent playbook) vs 'script' (direct shell).
         # Existing rows default to 'prompt' with no script, preserving behavior.
         async with self.conn.execute("PRAGMA table_info(claudio_tasks)") as cur:
@@ -449,16 +517,30 @@ class Database:
         *,
         workspace_dir: str | None = None,
         workspace_origin: str = "default",
+        memory_snapshot: str = "",
     ) -> dict[str, Any]:
         # ``workspace_dir`` is optional so every existing caller keeps working
         # unchanged; when omitted the session stores the empty string and is
         # treated as having no bound workspace until one is set.
+        #
+        # ``memory_snapshot`` is the frozen personal-memory block taken at
+        # creation time. It is written once here and never updated by later
+        # memory mutations, so an in-flight session's prompt cannot change
+        # underneath it.
         now = utcnow()
         await self.conn.execute(
             "INSERT INTO claudio_sessions "
-            "(id, title, created_at, updated_at, workspace_dir, workspace_origin) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (session_id, title, now, now, workspace_dir or "", workspace_origin),
+            "(id, title, created_at, updated_at, workspace_dir, workspace_origin, "
+            " memory_snapshot) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                session_id,
+                title,
+                now,
+                now,
+                workspace_dir or "",
+                workspace_origin,
+                memory_snapshot or "",
+            ),
         )
         await self.conn.commit()
         return await self.get_session(session_id)  # type: ignore[return-value]
@@ -490,10 +572,16 @@ class Database:
 
     async def delete_session(self, session_id: str) -> None:
         await self.conn.execute("DELETE FROM claudio_sessions WHERE id = ?", (session_id,))
+        # The derived index must not outlive the session it indexes; the JSONL
+        # transcript is removed alongside this call.
+        await self.conn.execute(
+            f"DELETE FROM {SESSION_MESSAGES_FTS_TABLE} WHERE session_id = ?", (session_id,)
+        )
         await self.conn.commit()
 
     async def clear_all_sessions(self) -> None:
         await self.conn.execute("DELETE FROM claudio_sessions")
+        await self.conn.execute(f"DELETE FROM {SESSION_MESSAGES_FTS_TABLE}")
         await self.conn.commit()
 
     async def list_compaction_disabled_session_ids(self) -> list[str]:

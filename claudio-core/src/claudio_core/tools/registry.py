@@ -17,6 +17,8 @@ from .web import web_fetch, web_search
 from .planning import todo_write
 from .tasks import create_scheduled_task
 from .subagent import delegate_task
+from .memory import memory
+from .session_search import session_search
 
 
 @dataclass
@@ -63,6 +65,18 @@ TOOL_META: dict[str, ToolMeta] = {
     # approves the work order (the task brief + the tools the worker may use)
     # once, instead of approving each nested tool call inside the worker.
     "delegate_task": ToolMeta("delegate_task", is_destructive=True, concurrency="state_mutating"),
+    # Personal memory: ``list`` is a read, but the same entry point also adds,
+    # patches and soft-removes rows in a shared database, so the tool as a whole
+    # is a state mutation and must be serialized. It is not read-only, and it is
+    # not marked destructive: a fact write is reversible (history is kept) and
+    # scoped to one profile, so it should not stall a chat for approval.
+    "memory": ToolMeta("memory", is_read_only=False, concurrency="state_mutating"),
+    # Session search reads the derived FTS index and writes nothing, so it is a
+    # plain read: concurrent with everything else and never needing approval.
+    # It returns bounded snippets, never transcripts, reasoning or tool payloads.
+    "session_search": ToolMeta(
+        "session_search", is_read_only=True, concurrency="read_only"
+    ),
 }
 
 ALL_TOOL_NAMES = list(TOOL_META.keys())
@@ -84,6 +98,8 @@ TOOL_FUNCTIONS: dict[str, Callable[..., Coroutine[Any, Any, Any]]] = {
     "todo_write": todo_write,
     "create_scheduled_task": create_scheduled_task,
     "delegate_task": delegate_task,
+    "memory": memory,
+    "session_search": session_search,
 }
 
 

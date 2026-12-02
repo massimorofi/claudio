@@ -1,0 +1,44 @@
+# Smoke-test configuration for the gateway healthcheck and the test suite.
+#
+# It is deliberately self-contained: the store lives in a scratch directory, the
+# Claudio base URL is a loopback address, and `healthcheck_mode = "resolve"`
+# proves the API host resolves without requiring a running Claudio (use
+# "http" in production so the probe demands a real answer).
+#
+# Copy this file, point `base_url` at your Claudio, set `healthcheck_mode =
+# "http"`, and move both tokens into the environment / a secret store:
+#   CLAUDIO_GATEWAY_CLAUDIO_TOKEN   (see docs/secrets.md)
+#   CLAUDIO_GATEWAY_TELEGRAM_TOKEN  (per bot account)
+
+[claudio]
+token = "fixture-claudio-bearer-token-not-a-real-secret"
+base_url = "http://127.0.0.1:8000/api"
+timeout_seconds = 5.0
+connect_timeout_seconds = 2.0
+request_max_attempts = 2
+healthcheck_mode = "resolve"
+
+[access]
+allowed_platform_accounts = ["claudio"]
+allowed_chat_ids = { telegram = ["1000"] }
+allowed_sender_ids = { telegram = ["555"] }
+group_chat_policy = "mention_only"
+unauthorized_behavior = "deny"
+
+[retry]
+max_attempts = 5
+backoff_base_seconds = 1.5
+dead_letter_after_attempts = 5
+
+[database]
+data_dir = "/tmp/claudio-gateway-healthcheck"
+
+[logging]
+level = "INFO"
+retention_days = 7
+
+[[adapters]]
+platform = "telegram"
+account = "claudio"
+enabled = true
+token = "000000000:AAFixtureTokenForSmokeChecksOnly"

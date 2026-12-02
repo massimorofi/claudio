@@ -183,8 +183,35 @@ class SubagentConfig(BaseModel):
     max_turns: int = Field(default=30, ge=1)
 
 
+#: The tools an agent gets when a config does not name any explicitly. Mirrors
+#: ``config/config.example.yaml`` so the default deployment behaves the same
+#: with and without a written config, plus ``memory`` so the agent can read and
+#: write the operator's personal facts out of the box.
+DEFAULT_ENABLED_TOOLS: list[str] = [
+    "read_file",
+    "list_dir",
+    "web_search",
+    "delegate_task",
+    "write_file",
+    "run_command",
+    "edit_file",
+    "web_fetch",
+    "rewind_files",
+    "todo_write",
+    # Compound read-only tools (issue #58 Inc 2): collapse multi-step
+    # read/search sequences into single deterministic calls.
+    "batch_read",
+    "search_with_context",
+    "locate_symbol",
+    # Profile-scoped personal facts (add / patch / remove / list).
+    "memory",
+    # Read-only search of past sessions, backed by the derived FTS index.
+    "session_search",
+]
+
+
 class AgentToolsConfig(BaseModel):
-    enabled: list[str] = Field(default_factory=list)
+    enabled: list[str] = Field(default_factory=lambda: list(DEFAULT_ENABLED_TOOLS))
     disabled: list[str] = Field(default_factory=list)
 
 
@@ -561,6 +588,30 @@ class EngineConfig(BaseModel):
         return v
 
 
+class MemoryConfig(BaseModel):
+    """Profile-scoped personal memory (``claudio_memory_entries``).
+
+    ``char_budget`` is the hard ceiling on the total number of characters of
+    *active* facts stored for a single profile. Adding or patching a fact that
+    would push the profile past this ceiling raises ``MemoryBudgetError``
+    instead of silently truncating, compressing or evicting existing facts: a
+    quietly-dropped fact is much worse than a write that fails loudly and can
+    be retried with shorter text.
+
+    Override with ``CLAUDIO__MEMORY__CHAR_BUDGET`` like any other setting.
+    """
+
+    char_budget: int = 4000
+    # Default category for facts added without an explicit one.
+    default_category: str = "general"
+    # The profile key used when a caller (the agent tool, or a session created
+    # without an explicit profile) does not name one. Claudio is a shared
+    # instance: a bearer token identifies the *installation*, not a person, so
+    # the person whose facts are being read or written always has to be named
+    # explicitly by the caller. This is only the fallback when nothing is named.
+    default_profile: str = "default"
+
+
 class AppConfig(BaseModel):
     server: ServerConfig = Field(default_factory=ServerConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
@@ -574,6 +625,7 @@ class AppConfig(BaseModel):
     self_improvement: SelfImprovementConfig = Field(
         default_factory=SelfImprovementConfig
     )
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
     engine: EngineConfig = Field(default_factory=EngineConfig)
 
 

@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "claudio-gateway"
+version = "0.1.0"
+description = "Independently deployable messaging gateway that bridges chat platforms to Claudio."
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.27",
+]
+
+[project.optional-dependencies]
+dev = []
+
+# The Telegram adapter speaks the documented Bot HTTP API directly over httpx
+# (see src/claudio_gateway/adapters/telegram/transport.py), so no Telegram SDK is
+# required. If one is ever adopted it must be added *here*, as an extra, and never
+# as a hard dependency: the unit tests inject a fake transport and must keep
+# passing with nothing Telegram-related installed.
+#   pip install claudio-gateway[telegram]
+telegram = []
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+# Tests run on the stdlib runner only:
+#   cd claudio-gateway && PYTHONPATH=src python3 -m unittest discover -s tests/unit -t .
+# pytest is deliberately not required by this package.
+[tool.unittest]
+start-dir = "tests/unit"
