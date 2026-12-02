@@ -18,8 +18,11 @@ export interface HealthResponse {
 
 export interface VersionResponse {
   backend: string
-  openai_agents: string
+  engine: string
+  engine_version: string
+  engine_capabilities: Record<string, boolean>
   protocol: number
+  openai_agents?: string
 }
 
 export interface AgentStatus {

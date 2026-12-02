@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Save, RotateCcw, Play, AlertTriangle, History } from 'lucide-react'
+import { Save, RotateCcw, Play, AlertTriangle, History, Cpu } from 'lucide-react'
 import { api } from '../../api/client'
 import type {
   AppConfig,
@@ -8,6 +8,7 @@ import type {
   LlmTestResult,
   ModelProfile,
   ModelProfileHealth,
+  VersionResponse,
 } from '../../api/types'
 import ConnectionSection from './ConnectionSection'
 
@@ -688,6 +689,11 @@ function AgentSection({
 }) {
   const agent = draft.agent
   const upd = (patch: Partial<AppConfig['agent']>) => setDraft('agent', { ...agent, ...patch })
+  const versionQ = useQuery({
+    queryKey: ['version'],
+    queryFn: () => api.get<VersionResponse>('/version'),
+    staleTime: 30_000,
+  })
   const allTools = [
     'read_file',
     'write_file',
@@ -710,6 +716,45 @@ function AgentSection({
 
   return (
     <div className="max-w-xl">
+      <div className="mb-4 rounded-lg border border-black/10 bg-black/[0.02] p-3">
+        <div className="mb-2 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-black/45">
+          <Cpu size={13} /> Engine
+        </div>
+        {versionQ.isLoading && <div className="text-sm text-black/40">Loading engine info…</div>}
+        {versionQ.isError && (
+          <div className="text-sm text-red-700">
+            {(versionQ.error as Error).message || 'Could not load engine info.'}
+          </div>
+        )}
+        {versionQ.data && (
+          <>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+              <dt className="text-black/50">Backend</dt>
+              <dd className="font-mono text-xs">{versionQ.data.backend || 'unknown'}</dd>
+              <dt className="text-black/50">Engine</dt>
+              <dd className="font-mono text-xs">{versionQ.data.engine || 'unknown'}</dd>
+              <dt className="text-black/50">Engine version</dt>
+              <dd className="font-mono text-xs">{versionQ.data.engine_version || 'unknown'}</dd>
+              <dt className="text-black/50">Protocol</dt>
+              <dd className="font-mono text-xs">{versionQ.data.protocol ?? 'unknown'}</dd>
+            </dl>
+            {Object.keys(versionQ.data.engine_capabilities ?? {}).length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {Object.entries(versionQ.data.engine_capabilities).map(([name, enabled]) => (
+                  <span
+                    key={name}
+                    className={`rounded-full px-2 py-0.5 text-[11px] ${
+                      enabled ? 'bg-green-100 text-green-800' : 'bg-black/5 text-black/40'
+                    }`}
+                  >
+                    {enabled ? '✓' : '✕'} {name.replace(/_/g, ' ')}
+                  </span>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </div>
       <div className="grid grid-cols-1 gap-x-4 sm:grid-cols-2">
         <Field label="Agent name">
           <input
