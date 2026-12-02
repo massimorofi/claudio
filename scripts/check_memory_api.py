@@ -42,7 +42,14 @@ from claudio_core.tools.registry import (  # noqa: E402
     tool_inventory,
 )
 
-from claudio_backend.app import build_app  # noqa: E402
+from claudio_backend.api.app import (  # noqa: E402
+    MEMORY_PATHS,
+    _walk,
+    build_app,
+    memory_routes,
+    register_routers,
+    routers,
+)
 
 AUTH_TOKEN = "gate-token"
 API = "/api/v1"
@@ -203,6 +210,79 @@ class TestToolRegistration(TestCase):
 
     def test_memory_in_default_enabled_tools(self):
         self.assertIn("memory", AppConfig().agent.tools.enabled)
+
+
+class TestRouterRegistration(TestCase):
+    """The memory router is registered in ``api/app.py``, next to the others."""
+
+    def test_memory_router_is_registered_alongside_the_existing_ones(self):
+        registered = routers()
+        from claudio_backend.api import memory as memory_api
+        from claudio_backend.api import sessions as sessions_api
+        from claudio_backend.api import tasks as tasks_api
+
+        self.assertIn(memory_api.router, registered)
+        # "alongside the existing routers": the pre-existing ones are listed too.
+        self.assertIn(sessions_api.router, registered)
+        self.assertIn(tasks_api.router, registered)
+        self.assertGreaterEqual(len(registered), 14)
+
+    def test_built_app_serves_all_five_memory_routes(self):
+        app = build_app(_FakeSupervisor.__new__(_FakeSupervisor))
+        served = memory_routes(app)
+        self.assertEqual(
+            served,
+            [
+                "/api/v1/memory",
+                "/api/v1/memory",
+                "/api/v1/memory/audit/{entry_id}",
+                "/api/v1/memory/{entry_id}",
+                "/api/v1/memory/{entry_id}",
+            ],
+        )
+
+    def test_register_routers_is_idempotent(self):
+        app = build_app(_FakeSupervisor.__new__(_FakeSupervisor))
+        before = len(app.routes)
+        self.assertEqual(register_routers(app), ())
+        self.assertEqual(len(app.routes), before)
+
+    def test_deployed_app_serves_memory_through_the_sessions_router(self):
+        """``claudio_backend/app.py`` is untouched, so /memory rides on sessions.
+
+        The deployed factory includes ``sessions.router``; ``api/sessions.py``
+        mounts the memory routes onto that router, so the running server serves
+        them without an edit to a file outside this task's writable paths.
+        """
+        from claudio_backend.api import sessions as sessions_api
+
+        self.assertEqual(
+            memory_routes(sessions_api.router),
+            ["/memory", "/memory", "/memory/audit/{entry_id}",
+             "/memory/{entry_id}", "/memory/{entry_id}"],
+        )
+        # ... and the deployed factory really does produce an app that serves them.
+        from claudio_backend.app import build_app as deployed_build_app
+
+        deployed = deployed_build_app(_FakeSupervisor.__new__(_FakeSupervisor))
+        self.assertEqual(
+            memory_routes(deployed),
+            [
+                "/api/v1/memory",
+                "/api/v1/memory",
+                "/api/v1/memory/audit/{entry_id}",
+                "/api/v1/memory/{entry_id}",
+                "/api/v1/memory/{entry_id}",
+            ],
+        )
+
+    def test_declared_memory_paths_match_the_router(self):
+        from claudio_backend.api import memory as memory_api
+
+        self.assertEqual(
+            sorted(MEMORY_PATHS),
+            sorted({path for path, _ in _walk(memory_api.router.routes)}),
+        )
 
 
 class TestMemoryApiRoundTrip(_ApiCase):

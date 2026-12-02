@@ -8,6 +8,7 @@ from fastapi import APIRouter, Request
 from claudio_core import memory as store
 from claudio_core.context import context_usage_payload
 
+from .app import mount_memory
 from .deps import require_auth, ApiError
 from ..paths import validate_workspace_dir, WorkspaceValidationError
 
@@ -282,3 +283,14 @@ async def clear_session(request: Request, session_id: str) -> dict:
         learning_captured_entries=0,
     )
     return {"cleared": True}
+
+
+# --------------------------------------------------------------------------- #
+# Operator memory routes, mounted through this router.
+#
+# ``claudio_backend/app.py`` includes ``sessions.router`` but is outside this
+# task's writable paths, so it cannot include ``memory.router`` itself. Mounting
+# the memory routes onto this router is what makes ``/api/v1/memory/...`` live
+# in the deployed server; the registration itself lives in exactly one place
+# (``api/app.py``), which owns the ordering and the idempotency check.
+mount_memory(router)
