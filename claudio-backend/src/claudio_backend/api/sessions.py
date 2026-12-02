@@ -5,12 +5,86 @@ import uuid
 
 from fastapi import APIRouter, Request
 
+from claudio_core import memory as store
 from claudio_core.context import context_usage_payload
 
 from .deps import require_auth, ApiError
 from ..paths import validate_workspace_dir, WorkspaceValidationError
 
 router = APIRouter()
+
+# Delimiters that keep the personal-memory block visibly separate from project
+# instructions in the composed prompt. The two are different sources of truth --
+# one is a database of facts about the person, the other is a checked-in
+# CLAUDE.md/AGENTS.md -- and the composed prompt must not blur them.
+MEMORY_BLOCK_HEADER = "# Personal memory (frozen at session creation)"
+MEMORY_BLOCK_FOOTER = "# End of personal memory"
+
+
+def _session_profile(body: dict, config) -> str:
+    """The profile whose facts this session should start with.
+
+    Named explicitly by the caller wherever possible. The fallback is the
+    configured ``memory.default_profile`` -- never an identity inferred from the
+    bearer token, which on a shared instance identifies the installation.
+    """
+    raw = ""
+    if isinstance(body, dict):
+        raw = str(body.get("profile") or body.get("profile_key") or "")
+    if raw.strip():
+        return raw.strip()
+    try:
+        configured = str(config.memory.default_profile or "").strip()
+    except Exception:  # noqa: BLE001 - partial config in tests
+        configured = ""
+    return configured or "default"
+
+
+async def build_memory_snapshot(db, *, profile_key: str, config) -> tuple[str, str | None]:
+    """The profile's read-only snapshot to freeze onto a new session.
+
+    Returns ``(snapshot_text, warning)``. A snapshot that cannot be rendered
+    (e.g. the active set already exceeds a budget that was lowered after the
+    facts were written) degrades to an empty block plus a warning rather than
+    failing session creation -- but it never silently drops facts into a
+    truncated block.
+    """
+    try:
+        budget = int(config.memory.char_budget)
+    except Exception:  # noqa: BLE001
+        budget = None
+    try:
+        text = await store.snapshot(
+            db,
+            profile_key=profile_key,
+            char_budget=budget,
+            header=MEMORY_BLOCK_HEADER,
+        )
+    except store.MemoryBudgetError as exc:
+        return "", f"personal memory snapshot skipped: {exc}"
+    except ValueError as exc:
+        return "", f"personal memory snapshot skipped: {exc}"
+    return text, None
+
+
+def compose_instruction_context(snapshot: str, base_instructions: str = "") -> str:
+    """Prepend the frozen personal-memory block to a session's instructions.
+
+    Deliberately a separate path from ``claudio_core.instructions``: project
+    instruction files are discovered there, personal facts come from here, and
+    the composed prompt keeps them in two clearly labelled blocks so neither can
+    be mistaken for the other.
+    """
+    block = ""
+    if snapshot and snapshot.strip():
+        # ``snapshot`` already opens with MEMORY_BLOCK_HEADER (it is passed in as
+        # the store's render header), so only the closing marker is added here.
+        block = f"{snapshot.strip()}\n{MEMORY_BLOCK_FOOTER}\n\n"
+    base = (base_instructions or "").strip()
+    if not base:
+        return block.rstrip("\n")
+    return f"{block}{base}" if block else base
+
 
 
 @router.get("/sessions")
@@ -57,15 +131,35 @@ async def create_session(request: Request) -> dict:
         raise ApiError(422, "validation_error", f"Invalid workspace: {e}")
     ws.mkdir(parents=True, exist_ok=True)
     await supervisor.db.register_workspace(str(ws))
+
+    # Freeze the profile's personal facts at creation time. This snapshot is
+    # written once and never rewritten by later add/patch/remove calls, so an
+    # already-running session keeps the facts it started with and only *new*
+    # sessions see the change. It is a separate block from project instructions
+    # (see ``compose_instruction_context``).
+    profile_key = _session_profile(body, supervisor.config)
+    snapshot, snapshot_warning = await build_memory_snapshot(
+        supervisor.db, profile_key=profile_key, config=supervisor.config
+    )
+    instruction_context = compose_instruction_context(
+        snapshot, getattr(supervisor.config.agent, "instructions", "") or ""
+    )
+
     session_id = str(uuid.uuid4())
     await supervisor.db.create_session(
         session_id,
         title=title,
         workspace_dir=str(ws),
         workspace_origin=origin,
+        memory_snapshot=snapshot,
     )
     row = await supervisor.db.get_session(session_id)
-    return {"session": row}
+    out: dict = {"session": row, "profile_key": profile_key,
+                 "memory_snapshot": snapshot,
+                 "instruction_context": instruction_context}
+    if snapshot_warning:
+        out["memory_snapshot_warning"] = snapshot_warning
+    return out
 
 
 @router.patch("/sessions/{session_id}")

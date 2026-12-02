@@ -183,8 +183,33 @@ class SubagentConfig(BaseModel):
     max_turns: int = Field(default=30, ge=1)
 
 
+#: The tools an agent gets when a config does not name any explicitly. Mirrors
+#: ``config/config.example.yaml`` so the default deployment behaves the same
+#: with and without a written config, plus ``memory`` so the agent can read and
+#: write the operator's personal facts out of the box.
+DEFAULT_ENABLED_TOOLS: list[str] = [
+    "read_file",
+    "list_dir",
+    "web_search",
+    "delegate_task",
+    "write_file",
+    "run_command",
+    "edit_file",
+    "web_fetch",
+    "rewind_files",
+    "todo_write",
+    # Compound read-only tools (issue #58 Inc 2): collapse multi-step
+    # read/search sequences into single deterministic calls.
+    "batch_read",
+    "search_with_context",
+    "locate_symbol",
+    # Profile-scoped personal facts (add / patch / remove / list).
+    "memory",
+]
+
+
 class AgentToolsConfig(BaseModel):
-    enabled: list[str] = Field(default_factory=list)
+    enabled: list[str] = Field(default_factory=lambda: list(DEFAULT_ENABLED_TOOLS))
     disabled: list[str] = Field(default_factory=list)
 
 
@@ -577,6 +602,12 @@ class MemoryConfig(BaseModel):
     char_budget: int = 4000
     # Default category for facts added without an explicit one.
     default_category: str = "general"
+    # The profile key used when a caller (the agent tool, or a session created
+    # without an explicit profile) does not name one. Claudio is a shared
+    # instance: a bearer token identifies the *installation*, not a person, so
+    # the person whose facts are being read or written always has to be named
+    # explicitly by the caller. This is only the fallback when nothing is named.
+    default_profile: str = "default"
 
 
 class AppConfig(BaseModel):

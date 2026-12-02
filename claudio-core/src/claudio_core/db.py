@@ -29,7 +29,13 @@ CREATE TABLE IF NOT EXISTS claudio_sessions (
     todos TEXT NOT NULL DEFAULT '[]',
     learning_captured_entries INTEGER NOT NULL DEFAULT 0,
     workspace_dir TEXT NOT NULL DEFAULT '',
-    workspace_origin TEXT NOT NULL DEFAULT 'default'
+    workspace_origin TEXT NOT NULL DEFAULT 'default',
+    -- Frozen personal-memory snapshot taken at session creation. It is written
+    -- once and never rewritten by later memory mutations, so an already-running
+    -- session keeps the facts it started with while only newly created sessions
+    -- see edits. Kept separate from project instruction files (instructions.py)
+    -- so personal facts stay distinguishable in the composed prompt.
+    memory_snapshot TEXT NOT NULL DEFAULT ''
 );
 
 -- Workspace registry: the set of folders the user has made available to
@@ -422,6 +428,14 @@ class Database:
                 "ALTER TABLE claudio_sessions ADD COLUMN workspace_origin TEXT NOT NULL DEFAULT 'default'"
             )
             await self.conn.commit()
+        # Frozen personal-memory snapshot captured when the session was created.
+        # Existing sessions get the empty string, i.e. "no personal facts were
+        # injected", which is exactly their historical behaviour.
+        if "memory_snapshot" not in scols:
+            await self.conn.execute(
+                "ALTER TABLE claudio_sessions ADD COLUMN memory_snapshot TEXT NOT NULL DEFAULT ''"
+            )
+            await self.conn.commit()
         # Task types: 'prompt' (agent playbook) vs 'script' (direct shell).
         # Existing rows default to 'prompt' with no script, preserving behavior.
         async with self.conn.execute("PRAGMA table_info(claudio_tasks)") as cur:
@@ -490,16 +504,30 @@ class Database:
         *,
         workspace_dir: str | None = None,
         workspace_origin: str = "default",
+        memory_snapshot: str = "",
     ) -> dict[str, Any]:
         # ``workspace_dir`` is optional so every existing caller keeps working
         # unchanged; when omitted the session stores the empty string and is
         # treated as having no bound workspace until one is set.
+        #
+        # ``memory_snapshot`` is the frozen personal-memory block taken at
+        # creation time. It is written once here and never updated by later
+        # memory mutations, so an in-flight session's prompt cannot change
+        # underneath it.
         now = utcnow()
         await self.conn.execute(
             "INSERT INTO claudio_sessions "
-            "(id, title, created_at, updated_at, workspace_dir, workspace_origin) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (session_id, title, now, now, workspace_dir or "", workspace_origin),
+            "(id, title, created_at, updated_at, workspace_dir, workspace_origin, "
+            " memory_snapshot) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                session_id,
+                title,
+                now,
+                now,
+                workspace_dir or "",
+                workspace_origin,
+                memory_snapshot or "",
+            ),
         )
         await self.conn.commit()
         return await self.get_session(session_id)  # type: ignore[return-value]

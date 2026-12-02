@@ -40,6 +40,7 @@ from .api import (
     files,
     learning,
     management,
+    memory,
     monitoring,
     sessions,
     system,
@@ -175,6 +176,9 @@ def build_app(supervisor: Supervisor, lifespan: Callable | None = None) -> FastA
     app.include_router(tasks.router, prefix=API_PREFIX)
     app.include_router(learning.router, prefix=API_PREFIX)
     app.include_router(files.router, prefix=API_PREFIX)
+    # Personal memory: profile-scoped facts, exposed to operators and injected
+    # into a session's instruction context at creation (see api/sessions.py).
+    app.include_router(memory.router, prefix=API_PREFIX)
 
     @app.get("/")
     async def root() -> dict:
