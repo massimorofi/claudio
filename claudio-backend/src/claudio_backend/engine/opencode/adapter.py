@@ -35,9 +35,10 @@ from claudio_core.engine import (
 from claudio_core.events import EventName
 from claudio_core.settings import resolve_engine_kind
 
-from ...paths import workspace_state_dir
+from ...paths import resolve_skills_dir, workspace_state_dir
 from ..base import EngineContext
 from .. import process as proc
+from ..native_config import opencode_mcp_config, write_private_json
 
 # opencode tool name -> Claudio canonical name (artifact tracking + cards).
 _OC_TOOL_NAMES = {
@@ -130,45 +131,47 @@ class OpenCodeEngine:
         self._write_provider_config()
 
     def _write_provider_config(self) -> None:
-        """Generate opencode.json registering the Claudio gateway as a provider.
+        """Generate opencode.json with the Claudio provider, MCP and skills.
 
         OpenCode has no generic "custom OpenAI base URL" env override the way
         Claude Code has ANTHROPIC_BASE_URL: a non-OpenAI model id must be
         declared under a provider in opencode.json, or the CLI rejects it. The
         API key is referenced as {env:OPENAI_API_KEY} so the secret stays in
         the runtime environment and is never written to disk (issue #57).
+
+        MCP servers use OpenCode's V1 ``mcp`` mapping (the pinned CLI is 1.x),
+        and skills are exposed through the V1 ``skills.paths`` list.
         """
         llm = self.config.llm
         oc = self._oc
         model = (llm.model or "").strip()
         cfg_dir = self._config_dir() / ".config" / "opencode"
-        try:
-            cfg_dir.mkdir(parents=True, exist_ok=True)
-            provider = {
-                "npm": "@ai-sdk/openai-compatible",
-                "name": "Claudio gateway",
-                "options": {
-                    "baseURL": llm.base_url or "",
-                    "apiKey": "{env:OPENAI_API_KEY}",
-                },
-                "models": {
-                    model: {
-                        "limit": {
-                            "context": int(oc.context_token_limit),
-                            "output": int(oc.output_token_limit),
-                        }
+        provider = {
+            "npm": "@ai-sdk/openai-compatible",
+            "name": "Claudio gateway",
+            "options": {
+                "baseURL": llm.base_url or "",
+                "apiKey": "{env:OPENAI_API_KEY}",
+            },
+            "models": {
+                model: {
+                    "limit": {
+                        "context": int(oc.context_token_limit),
+                        "output": int(oc.output_token_limit),
                     }
-                } if model else {},
-            }
-            (cfg_dir / "opencode.json").write_text(
-                json.dumps({
-                    "$schema": "https://opencode.ai/config.json",
-                    "provider": {oc.provider_name: provider},
-                }, indent=2),
-                encoding="utf-8",
-            )
-        except OSError:
-            pass  # best-effort; a run without it fails loudly at the CLI
+                }
+            } if model else {},
+        }
+        payload: dict[str, Any] = {
+            "$schema": "https://opencode.ai/config.json",
+            "provider": {oc.provider_name: provider},
+        }
+        mcp = opencode_mcp_config(self.config)
+        if mcp:
+            payload["mcp"] = mcp
+        if self.config.agent.skills_enabled:
+            payload["skills"] = {"paths": [str(resolve_skills_dir(self.config))]}
+        write_private_json(cfg_dir / "opencode.json", payload)
 
     def _session_path(self, session_id: str) -> Path:
         base = workspace_state_dir("__engine__") / "opencode-sessions"

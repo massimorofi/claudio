@@ -95,6 +95,7 @@ from claudio_core.settings import resolve_engine_kind
 from ...paths import workspace_state_dir
 from ..base import EngineContext
 from .. import process as proc
+from ..native_config import claude_mcp_config, sync_skill_links, write_private_json
 
 
 class ClaudeCodeEngine:
@@ -140,6 +141,26 @@ class ClaudeCodeEngine:
         p = base / "claude-code"
         p.mkdir(parents=True, exist_ok=True)
         return p
+
+    def _mcp_config_path(self) -> Path:
+        return self._config_dir() / "claudio-mcp.json"
+
+    def _prepare_native_config(self) -> None:
+        servers = claude_mcp_config(self.config)
+        path = self._mcp_config_path()
+        if servers:
+            write_private_json(path, {"mcpServers": servers})
+        else:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                logger.warning("failed to remove stale MCP config %s: %s", path, exc)
+        try:
+            sync_skill_links(self.config, self._config_dir() / "skills")
+        except (OSError, ValueError) as exc:
+            logger.warning("failed to sync skills: %s", exc)
 
     def _allow_openai_endpoint(self) -> bool:
         """Whether the operator has explicitly allowed a non-Anthropic endpoint.
@@ -197,6 +218,7 @@ class ClaudeCodeEngine:
                 "the adk engine for OpenAI-only endpoints.",
                 retryable=False,
             )
+        self._prepare_native_config()
         try:
             result = await proc.run_collect(
                 [self._binary, "--version"],
@@ -221,6 +243,7 @@ class ClaudeCodeEngine:
                 retryable=False,
             )
         self.config = config
+        self._prepare_native_config()
 
     async def close(self) -> None:
         return None
@@ -291,6 +314,7 @@ class ClaudeCodeEngine:
         # "--output-format=stream-json requires --verbose" when printing, so
         # --verbose is mandatory here (without it the run exits 1 with an empty
         # stdout and the chat shows "no output").
+        self._prepare_native_config()
         argv = [
             self._binary, "-p",
             "--output-format", "stream-json",
@@ -303,6 +327,9 @@ class ClaudeCodeEngine:
             argv += ["--model", model]
         argv += ["--permission-mode", self._cc.permission_mode]
         argv += ["--append-system-prompt", _PLAN_SYSTEM_PROMPT]
+        mcp_config = self._mcp_config_path()
+        if mcp_config.is_file():
+            argv += ["--mcp-config", str(mcp_config), "--strict-mcp-config"]
         # Conversation continuity: the CLI keeps its own transcript per session
         # under CLAUDE_CONFIG_DIR; --resume replays it so turn 2 sees turn 1.
         # A stale id (config dir wiped by a rebuild) is handled by the
