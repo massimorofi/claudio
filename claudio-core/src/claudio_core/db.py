@@ -13,6 +13,8 @@ from typing import Any
 
 import aiosqlite
 
+from .session_index import FTS_TABLE as SESSION_MESSAGES_FTS_TABLE
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS claudio_sessions (
     id TEXT PRIMARY KEY,
@@ -340,6 +342,17 @@ CREATE INDEX IF NOT EXISTS idx_memory_audit_entry
     ON claudio_memory_audit (entry_id);
 CREATE INDEX IF NOT EXISTS idx_memory_audit_changed_at
     ON claudio_memory_audit (changed_at);
+
+-- Derived full-text index over human-visible session messages (user turns and
+-- assistant final replies only). This is a projection of the JSONL transcripts,
+-- not a mirror of a content table, so it carries its own key columns and keeps
+-- them UNINDEXED: a row is addressed by (session_id, message_id) and joins to
+-- claudio_sessions for title, created_at and workspace. Rebuilt and reconciled
+-- by claudio_core.session_index; the JSONL transcript stays the source of truth.
+CREATE VIRTUAL TABLE IF NOT EXISTS claudio_session_messages_fts
+    USING fts5(session_id UNINDEXED, message_id UNINDEXED, run_id UNINDEXED,
+               role UNINDEXED, created_at UNINDEXED, body,
+               tokenize = 'porter unicode61');
 """
 
 
@@ -559,10 +572,16 @@ class Database:
 
     async def delete_session(self, session_id: str) -> None:
         await self.conn.execute("DELETE FROM claudio_sessions WHERE id = ?", (session_id,))
+        # The derived index must not outlive the session it indexes; the JSONL
+        # transcript is removed alongside this call.
+        await self.conn.execute(
+            f"DELETE FROM {SESSION_MESSAGES_FTS_TABLE} WHERE session_id = ?", (session_id,)
+        )
         await self.conn.commit()
 
     async def clear_all_sessions(self) -> None:
         await self.conn.execute("DELETE FROM claudio_sessions")
+        await self.conn.execute(f"DELETE FROM {SESSION_MESSAGES_FTS_TABLE}")
         await self.conn.commit()
 
     async def list_compaction_disabled_session_ids(self) -> list[str]:
