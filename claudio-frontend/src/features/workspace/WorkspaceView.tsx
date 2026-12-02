@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { api, downloadApi, saveBlob } from '../../api/client'
 import { getActiveSession } from '../../api/storage'
+import FileViewer from './FileViewer'
 import type {
   WorkspaceTreeResponse,
   WorkspaceDeleteResponse,
@@ -56,8 +57,10 @@ interface RowProps {
   selected: Set<string>
   onToggleExpand: (path: string) => void
   onToggleSelect: (path: string) => void
+  onOpenFile: (node: WorkspaceNode) => void
   onDownload: (node: WorkspaceNode) => void
   onDelete: (node: WorkspaceNode) => void
+  activePath: string | null
 }
 
 function TreeRow({
@@ -67,15 +70,19 @@ function TreeRow({
   selected,
   onToggleExpand,
   onToggleSelect,
+  onOpenFile,
   onDownload,
   onDelete,
+  activePath,
 }: RowProps) {
   const isDir = node.type === 'dir'
   const isOpen = expanded.has(node.path)
   return (
     <>
       <div
-        className="flex items-center gap-2 border-b border-black/5 py-1.5 pr-4 text-sm hover:bg-black/[0.02]"
+        className={`flex items-center gap-2 border-b border-black/5 py-1.5 pr-4 text-sm hover:bg-black/[0.02] ${
+          activePath === node.path ? 'bg-brand/10' : ''
+        }`}
         style={{ paddingLeft: depth * 18 + 12 }}
       >
         <input
@@ -99,12 +106,22 @@ function TreeRow({
         ) : (
           <FileText size={15} className="shrink-0 text-black/40" />
         )}
-        <span
-          className="min-w-0 flex-1 truncate font-mono text-xs text-black/80"
-          title={node.path}
-        >
-          {node.name}
-        </span>
+        {isDir ? (
+          <span
+            className="min-w-0 flex-1 truncate font-mono text-xs text-black/80"
+            title={node.path}
+          >
+            {node.name}
+          </span>
+        ) : (
+          <button
+            onClick={() => onOpenFile(node)}
+            title={`Preview ${node.path}`}
+            className="min-w-0 flex-1 truncate text-left font-mono text-xs text-black/80 hover:text-brand hover:underline"
+          >
+            {node.name}
+          </button>
+        )}
         {!isDir && (
           <span className="shrink-0 text-xs text-black/50">
             {formatBytes(node.size ?? 0)}
@@ -139,8 +156,10 @@ function TreeRow({
             selected={selected}
             onToggleExpand={onToggleExpand}
             onToggleSelect={onToggleSelect}
+            onOpenFile={onOpenFile}
             onDownload={onDownload}
             onDelete={onDelete}
+            activePath={activePath}
           />
         ))}
     </>
@@ -151,6 +170,7 @@ export default function WorkspaceView() {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [activeFile, setActiveFile] = useState<WorkspaceNode | null>(null)
   const [message, setMessage] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
   const queryClient = useQueryClient()
 
@@ -257,6 +277,11 @@ export default function WorkspaceView() {
     setConfirmDelete(true)
   }
 
+  const onOpenFile = (node: WorkspaceNode) => {
+    if (node.type !== 'file') return
+    setActiveFile((prev) => (prev?.path === node.path ? null : node))
+  }
+
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center gap-3 border-b border-black/10 bg-white px-4 py-3">
@@ -323,35 +348,53 @@ export default function WorkspaceView() {
         </div>
       )}
 
-      <div className="scroll-thin flex-1 overflow-y-auto">
-        {treeQ.isLoading ? (
-          <div className="flex h-full items-center justify-center text-sm text-black/40">
-            Loading workspace…
-          </div>
-        ) : treeQ.isError ? (
-          <div className="p-4 text-sm text-red-600">
-            Could not load workspace: {String(treeQ.error)}
-          </div>
-        ) : tree.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 text-black/40">
-            <Folder size={32} />
-            <div className="text-sm">The workspace is empty.</div>
-          </div>
-        ) : (
-          <div className="py-1">
-            {tree.map((node) => (
-              <TreeRow
-                key={node.path}
-                node={node}
-                depth={0}
-                expanded={expanded}
-                selected={selected}
-                onToggleExpand={toggleExpand}
-                onToggleSelect={toggleSelect}
-                onDownload={onDownload}
-                onDelete={onDelete}
-              />
-            ))}
+      <div className="flex min-h-0 flex-1">
+        <div
+          className={`scroll-thin min-w-0 overflow-y-auto ${
+            activeFile ? 'w-2/5 border-r border-black/10' : 'flex-1'
+          }`}
+        >
+          {treeQ.isLoading ? (
+            <div className="flex h-full items-center justify-center text-sm text-black/40">
+              Loading workspace…
+            </div>
+          ) : treeQ.isError ? (
+            <div className="p-4 text-sm text-red-600">
+              Could not load workspace: {String(treeQ.error)}
+            </div>
+          ) : tree.length === 0 ? (
+            <div className="flex h-full flex-col items-center justify-center gap-2 text-black/40">
+              <Folder size={32} />
+              <div className="text-sm">The workspace is empty.</div>
+            </div>
+          ) : (
+            <div className="py-1">
+              {tree.map((node) => (
+                <TreeRow
+                  key={node.path}
+                  node={node}
+                  depth={0}
+                  expanded={expanded}
+                  selected={selected}
+                  onToggleExpand={toggleExpand}
+                  onToggleSelect={toggleSelect}
+                  onOpenFile={onOpenFile}
+                  onDownload={onDownload}
+                  onDelete={onDelete}
+                  activePath={activeFile?.path ?? null}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+        {activeFile && (
+          <div className="min-w-0 flex-1">
+            <FileViewer
+              path={activeFile.path}
+              name={activeFile.name}
+              sessionId={sessionId}
+              onClose={() => setActiveFile(null)}
+            />
           </div>
         )}
       </div>
