@@ -544,5 +544,92 @@ class TestMemoryToolBehaviour(_ApiCase):
         )
 
 
+class TestToolMutationsKeepFrozenSnapshots(_ApiCase):
+    """The agent tool is the same store, so it must respect the freeze too.
+
+    The freeze is only meaningful if *every* write path leaves an existing
+    session's prompt alone, not just the operator-facing HTTP routes.
+    """
+
+    def _ctx(self) -> ToolContext:
+        return ToolContext(
+            config=self.config,
+            session_id="run-1",
+            workspace=self.workspace,
+            approval_mode="off",
+            db=self.db,
+        )
+
+    def test_tool_patch_leaves_an_existing_session_untouched(self):
+        self.add_fact("Team lead on the payments squad")
+        before = self.create_session(self.profile)
+        entry_id = self.get(
+            f"{API}/memory?profile={self.profile}"
+        ).json()["entries"][0]["id"]
+
+        patched = self.async_(
+            memory_tool(self._ctx(), "patch", entry_id=entry_id,
+                        content="Team lead on the platform squad",
+                        profile=self.profile)
+        )
+        self.assertTrue(patched["ok"], patched)
+
+        old = self.get(f"{API}/sessions/{before['session']['id']}").json()
+        self.assertEqual(old["memory_snapshot"], before["memory_snapshot"])
+        self.assertIn("payments squad", old["memory_snapshot"])
+        self.assertNotIn("platform squad", old["memory_snapshot"])
+
+        after = self.create_session(self.profile)
+        self.assertIn("platform squad", after["memory_snapshot"])
+        self.assertNotIn("payments squad", after["memory_snapshot"])
+
+    def test_tool_remove_leaves_an_existing_session_untouched(self):
+        self.add_fact("Has a dog called Briciola")
+        before = self.create_session(self.profile)
+        entry_id = self.get(
+            f"{API}/memory?profile={self.profile}"
+        ).json()["entries"][0]["id"]
+
+        removed = self.async_(
+            memory_tool(self._ctx(), "remove", entry_id=entry_id,
+                        profile=self.profile)
+        )
+        self.assertTrue(removed["ok"], removed)
+
+        old = self.get(f"{API}/sessions/{before['session']['id']}").json()
+        self.assertEqual(old["memory_snapshot"], before["memory_snapshot"])
+        self.assertIn("Briciola", old["memory_snapshot"])
+
+        after = self.create_session(self.profile)
+        self.assertNotIn("Briciola", after["memory_snapshot"])
+
+
+class TestSnapshotDegradesInsteadOfFailing(_ApiCase):
+    """A budget lowered after facts were saved must not break session creation."""
+
+    def test_session_creation_survives_an_already_over_budget_profile(self):
+        fact = "This fact is comfortably longer than the budget we will set next"
+        self.add_fact(fact)
+        # The stored set is now bigger than the budget, so rendering a snapshot
+        # refuses to truncate it. Session creation must degrade, not 500.
+        self.config.memory.char_budget = 10
+
+        resp = self.post(
+            f"{API}/sessions",
+            workspace_dir=str(self.workspace),
+            title="Budget-lowered session",
+            profile=self.profile,
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        payload = resp.json()
+        self.assertEqual(payload["memory_snapshot"], "")
+        self.assertIn("budget", payload.get("memory_snapshot_warning", "").lower())
+
+        # The write path still reports the overflow loudly (4xx naming the budget).
+        over = self.post(f"{API}/memory", profile=self.profile, content="one more fact")
+        self.assertEqual(over.status_code, 413)
+        self.assertIn("budget", over.text.lower())
+
+
 if __name__ == "__main__":
     unittest_main(verbosity=2)
