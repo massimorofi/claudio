@@ -205,6 +205,8 @@ DEFAULT_ENABLED_TOOLS: list[str] = [
     "locate_symbol",
     # Profile-scoped personal facts (add / patch / remove / list).
     "memory",
+    # Read-only search of past sessions, backed by the derived FTS index.
+    "session_search",
 ]
 
 

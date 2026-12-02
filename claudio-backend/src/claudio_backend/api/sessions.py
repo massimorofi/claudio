@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import uuid
+from pathlib import Path
 
 from fastapi import APIRouter, Request
 
 from claudio_core import memory as store
 from claudio_core.context import context_usage_payload
+from claudio_core.tools import session_search as session_search_tool
 
 from .app import mount_memory
 from .deps import require_auth, ApiError
@@ -20,6 +22,35 @@ router = APIRouter()
 # CLAUDE.md/AGENTS.md -- and the composed prompt must not blur them.
 MEMORY_BLOCK_HEADER = "# Personal memory (frozen at session creation)"
 MEMORY_BLOCK_FOOTER = "# End of personal memory"
+
+
+def _search_base_dir(request: Request) -> Path:
+    """The primary instance's data directory, if the app publishes one.
+
+    Checked in order: an explicit ``app.state.data_dir``, the supervisor's
+    ``data_dir``, then the environment default. The profile key is applied on top
+    of this by the search layer, so this is only the root the per-profile
+    directories live under.
+    """
+    state = request.app.state
+    candidate = getattr(state, "data_dir", None)
+    if candidate:
+        return Path(str(candidate))
+    supervisor = getattr(state, "supervisor", None)
+    candidate = getattr(supervisor, "data_dir", None)
+    if candidate:
+        return Path(str(candidate))
+    return session_search_tool.default_base_dir()
+
+
+def _search_default_profile(request: Request) -> str:
+    """``memory.default_profile`` for the running app, tolerating a stub."""
+    supervisor = getattr(request.app.state, "supervisor", None)
+    try:
+        value = str(supervisor.config.memory.default_profile or "").strip()
+    except Exception:  # noqa: BLE001 - partial config in tests
+        value = ""
+    return value or "default"
 
 
 def _session_profile(body: dict, config) -> str:
@@ -105,6 +136,68 @@ async def list_sessions(request: Request) -> dict:
             }
             for r in rows
         ]
+    }
+
+
+@router.get("/sessions/search")
+async def search_sessions(
+    request: Request,
+    q: str = "",
+    profile: str | None = None,
+    max_results: int = session_search_tool.DEFAULT_MAX_RESULTS,
+    since: str = "",
+    until: str = "",
+    session_id: str = "",
+    workspace: str = "",
+) -> dict:
+    """Full-text search of one profile's past sessions.
+
+    Reads the derived FTS index (task 3) and returns bounded snippets -- never a
+    transcript, a reasoning block or a tool payload.
+
+    ``profile`` is required and never inferred from the bearer token: Claudio is a
+    shared instance, so the token identifies the installation, not a person. The
+    key selects which instance's storage is searched at all, so a caller cannot
+    read another profile's messages even with a perfect query. A search with no
+    matches -- including one for a profile with no stored sessions -- is an empty
+    list, not an error.
+    """
+    require_auth(request)
+    key = str(profile or "").strip()
+    if not key:
+        raise ApiError(
+            422,
+            "validation_error",
+            "profile is required: Claudio is a shared instance, so the profile "
+            "whose sessions are being searched must be named explicitly",
+        )
+    if not (q or "").strip():
+        raise ApiError(422, "validation_error", "q must be a non-empty search string")
+    try:
+        outcome = session_search_tool.search_session_messages(
+            q,
+            profile=key,
+            max_results=max_results,
+            since=since or None,
+            until=until or None,
+            session_id=session_id or None,
+            workspace=workspace or None,
+            base_dir=_search_base_dir(request),
+            default_profile=_search_default_profile(request),
+        )
+    except ValueError as exc:
+        # An unparseable since/until is rejected rather than ignored: silently
+        # dropping a filter would widen the result set past what was asked for.
+        raise ApiError(422, "validation_error", str(exc)) from exc
+    if not outcome.get("ok"):
+        raise ApiError(422, "validation_error", outcome.get("error") or "search failed")
+    return {
+        "profile": outcome["profile"],
+        "query": outcome["query"],
+        "count": outcome["count"],
+        "max_results": outcome["max_results"],
+        "clamped": outcome.get("clamped", False),
+        "results": outcome["results"],
     }
 
 
