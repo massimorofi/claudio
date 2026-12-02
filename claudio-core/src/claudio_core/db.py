@@ -293,6 +293,47 @@ CREATE TABLE IF NOT EXISTS claudio_consolidations (
     summary TEXT,
     report TEXT
 );
+
+-- ========================================================== personal memory --
+-- Profile-scoped personal facts. These are deliberately NOT the project
+-- instruction files (see instructions.py): a fact about the person is a
+-- separate source of truth from a project's CLAUDE.md. Every read and write is
+-- partitioned by profile_key, so two profiles can never see each other's rows.
+CREATE TABLE IF NOT EXISTS claudio_memory_entries (
+    id TEXT PRIMARY KEY,
+    profile_key TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'general',
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    expires_at TEXT,
+    source_session_id TEXT,
+    active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_entries_profile_active
+    ON claudio_memory_entries (profile_key, active);
+CREATE INDEX IF NOT EXISTS idx_memory_entries_profile_category
+    ON claudio_memory_entries (profile_key, category);
+
+-- Append-only journal: rows are never updated or deleted here. A removal is
+-- recorded as op='remove' and mirrored as active=0 on the entry; the entry row
+-- itself is never hard-deleted either.
+CREATE TABLE IF NOT EXISTS claudio_memory_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entry_id TEXT NOT NULL,
+    op TEXT NOT NULL CHECK (op IN ('add', 'patch', 'remove')),
+    actor TEXT NOT NULL,
+    source TEXT NOT NULL,
+    changed_at TEXT NOT NULL,
+    before_content TEXT,
+    after_content TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_audit_entry
+    ON claudio_memory_audit (entry_id);
+CREATE INDEX IF NOT EXISTS idx_memory_audit_changed_at
+    ON claudio_memory_audit (changed_at);
 """
 
 

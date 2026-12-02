@@ -561,6 +561,24 @@ class EngineConfig(BaseModel):
         return v
 
 
+class MemoryConfig(BaseModel):
+    """Profile-scoped personal memory (``claudio_memory_entries``).
+
+    ``char_budget`` is the hard ceiling on the total number of characters of
+    *active* facts stored for a single profile. Adding or patching a fact that
+    would push the profile past this ceiling raises ``MemoryBudgetError``
+    instead of silently truncating, compressing or evicting existing facts: a
+    quietly-dropped fact is much worse than a write that fails loudly and can
+    be retried with shorter text.
+
+    Override with ``CLAUDIO__MEMORY__CHAR_BUDGET`` like any other setting.
+    """
+
+    char_budget: int = 4000
+    # Default category for facts added without an explicit one.
+    default_category: str = "general"
+
+
 class AppConfig(BaseModel):
     server: ServerConfig = Field(default_factory=ServerConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
@@ -574,6 +592,7 @@ class AppConfig(BaseModel):
     self_improvement: SelfImprovementConfig = Field(
         default_factory=SelfImprovementConfig
     )
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
     engine: EngineConfig = Field(default_factory=EngineConfig)
 
 
