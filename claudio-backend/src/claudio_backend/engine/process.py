@@ -88,6 +88,13 @@ async def stream_lines(
             stdin=asyncio.subprocess.PIPE if stdin_text is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            # asyncio's default 64 KiB stream limit aborts readline() with a raw
+            # LimitOverrunError before the max_line_chars guard below can
+            # classify an oversized line (an NDJSON event carrying a large tool
+            # result then surfaced as an opaque 500). Size the buffer above the
+            # app-level guard; 4x because limit is bytes and the guard counts
+            # decoded chars (multibyte UTF-8).
+            limit=4 * max_line_chars,
             # Own process group so cancellation can signal the whole tree with
             # killpg without touching the backend's own process group.
             start_new_session=True,
