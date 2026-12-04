@@ -30,7 +30,9 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+# This file lives at <repo>/claudio-backend/tests/, reachable from the repo
+# root through the `tests` symlink, so the repo root is two levels up.
+ROOT = Path(__file__).resolve().parents[2]
 BENCH = ROOT / "benchmark"
 if str(BENCH) not in sys.path:
     sys.path.insert(0, str(BENCH))
