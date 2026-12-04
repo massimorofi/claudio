@@ -27,6 +27,7 @@ from typing import Any
 
 from claudio_core.accounting import get_default_recorder
 from claudio_core.llm import openai_chat_completion
+from claudio_core.root_cause_check import check_fix_against_root_cause
 from claudio_core.settings import AppConfig, resolve_profile
 
 logger = logging.getLogger(__name__)
@@ -150,6 +151,28 @@ def _extract_json_array(text: str) -> list[Any]:
     raise ValueError("model did not return a JSON array")
 
 
+def validate_learning_fix(learning: Learning) -> Learning:
+    """Reject a learning whose fix keeps the root-cause pattern.
+
+    The diagnosis (``root_cause``) is scanned for a manually rounded numeric
+    constant and the fix (``fix_applied``) is scanned for that same constant.
+    A fix that persists the constant — even wrapped in a tolerance such as
+    ``pytest.approx(0.5417, abs=1e-4)`` — is rejected: ``validated`` is
+    forced to ``False`` so the fix is never recorded as proven. A fix that
+    replaced the constant with an exact expression (e.g. ``13/24``) passes
+    untouched.
+    """
+    result = check_fix_against_root_cause(learning.root_cause, learning.fix_applied)
+    if not result.accepted:
+        if learning.validated:
+            logger.info(
+                "learning fix rejected by root-cause pattern check: %s",
+                result.reason,
+            )
+        learning.validated = False
+    return learning
+
+
 async def extract_learnings(
     transcript: list[dict[str, Any]],
     config: AppConfig,
@@ -210,14 +233,16 @@ async def extract_learnings(
         if not title:
             continue
         learnings.append(
-            Learning(
-                category=category,
-                title=title,
-                error_description=str(it.get("error_description", "")).strip(),
-                root_cause=str(it.get("root_cause", "")).strip(),
-                fix_applied=str(it.get("fix_applied", "")).strip(),
-                validated=bool(it.get("validated", False)),
-                critical=bool(it.get("critical", False)),
+            validate_learning_fix(
+                Learning(
+                    category=category,
+                    title=title,
+                    error_description=str(it.get("error_description", "")).strip(),
+                    root_cause=str(it.get("root_cause", "")).strip(),
+                    fix_applied=str(it.get("fix_applied", "")).strip(),
+                    validated=bool(it.get("validated", False)),
+                    critical=bool(it.get("critical", False)),
+                )
             )
         )
     return learnings
