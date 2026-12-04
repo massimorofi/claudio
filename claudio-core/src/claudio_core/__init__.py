@@ -35,7 +35,7 @@ from .events import (
     encode_event,
     format_sse,
 )
-from .instructions import build_instructions
+from .instructions import build_instructions, build_planner_context
 from .llm import LlmCallError, openai_chat_completion
 from .memory import discover_memory_files, render_memory_block
 from .session_store import ConversationStore, SessionStore
@@ -79,6 +79,7 @@ __all__ = [
     "format_sse",
     # prompt
     "build_instructions",
+    "build_planner_context",
     "openai_chat_completion",
     "LlmCallError",
     "discover_memory_files",

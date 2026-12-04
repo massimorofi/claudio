@@ -55,6 +55,7 @@ from claudio_core.engine import (
 from claudio_core.events import EventName
 from claudio_core.instructions import build_instructions
 from claudio_core.learning import capture_run
+from claudio_core.learning_memory import load_project_memory_block, normalize_repo_key
 from claudio_core.llm import LlmCallError, openai_chat_completion
 from claudio_core.settings import AppConfig, LLMConfig, resolve_profile
 from claudio_core.tools.registry import select_tool_names
@@ -81,6 +82,11 @@ _READ_TOOL_NAMES = {
     "read_file", "list_dir", "web_fetch", "web_search",
     "batch_read", "search_with_context", "locate_symbol",
 }
+
+# workspace path -> normalized repository identity, resolved once per process.
+# A bound workspace's git remote does not change mid-process, and the lookup
+# spawns git, so it is not repeated per run.
+_REPO_IDENTITY_CACHE: dict[str, str] = {}
 
 # Fed as the input when the run is restarted after a retry or a compaction. The
 # engine's own conversation already holds the progress, so this just tells the
@@ -188,6 +194,10 @@ class RunRecord:
     worker_max_turns: int | None = None
     worker_tools: tuple[str, ...] | None = None
     adk_session_id: str | None = None
+    # Repo-scoped project memory loaded at session bootstrap: the validated
+    # learnings this repository earned in past sessions, rendered as a prompt
+    # block. Empty when the repository has none (or the lookup failed).
+    learning_memory_block: str = ""
     events: deque = field(default_factory=lambda: deque(maxlen=RING_BUFFER_SIZE))
     seq: int = 0
     subscribers: set = field(default_factory=set)
@@ -342,6 +352,9 @@ class RunManager:
             )
             record.started_at = time.time()
             self._runs[run_id] = record
+        # Session bootstrap: surface this repository's project memory (learnings
+        # earned in past sessions) into the planner context before the run starts.
+        record.learning_memory_block = await self._load_project_memory(record.workspace)
         await self.db.create_run(run_id, session_id)
         record.task = asyncio.create_task(
             self._drive_new_run(record, message, approval_mode)
@@ -376,6 +389,10 @@ class RunManager:
             record.state = "running"
             record.resume_state_json = state_json
             record.state_changed.set()
+        if not record.learning_memory_block:
+            record.learning_memory_block = await self._load_project_memory(
+                record.workspace
+            )
         record.task = asyncio.create_task(
             self._drive_resumed_run(
                 record, state_json, approval_id, decision, rejection_message
@@ -995,6 +1012,52 @@ class RunManager:
             strict_mode=bool(self.config.agent.strict_tools),
         )
 
+    async def _repo_identity(self, workspace: Path) -> str:
+        """Normalized repository identity for a workspace.
+
+        The git ``origin`` URL when the workspace is a checkout (so a learning
+        saved against ``acme/app`` is found from any clone of it), else the
+        workspace path itself. Cached per path; any git failure degrades to
+        the path rather than raising — project memory is an optimization,
+        never a run blocker.
+        """
+        key = str(workspace)
+        cached = _REPO_IDENTITY_CACHE.get(key)
+        if cached is not None:
+            return cached
+        identity = key
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "git", "-C", key, "remote", "get-url", "origin",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout=5)
+            url = (out or b"").decode(errors="replace").strip()
+            if proc.returncode == 0 and url:
+                identity = normalize_repo_key(url)
+        except Exception:  # noqa: BLE001 - no git, no remote, or no timeout budget
+            pass
+        _REPO_IDENTITY_CACHE[key] = identity
+        return identity
+
+    async def _load_project_memory(self, workspace: Path) -> str:
+        """Repo-scoped project memory for a session bootstrap, as a prompt block.
+
+        Loads the learnings the repository bound to this workspace earned in
+        earlier sessions so the planner context starts with them (a known
+        working test invocation is reused, not rediscovered). Returns "" for
+        an unknown repository, an empty store, or any lookup failure.
+        """
+        try:
+            repo = await self._repo_identity(workspace)
+            if not repo:
+                return ""
+            return await load_project_memory_block(self.db, repo=repo)
+        except Exception as exc:  # noqa: BLE001 - never fail a run over memory
+            logger.debug("project memory load failed for %s: %s", workspace, exc)
+            return ""
+
     def _build_request(
         self,
         record: RunRecord,
@@ -1017,6 +1080,7 @@ class RunManager:
             reads_since_write=record.reads_since_write,
             deliverable_written=record.deliverable_written,
             workspace=workspace,
+            learning_memory_block=record.learning_memory_block,
         )
         if record.worker_tools is not None:
             tool_policy = ToolPolicy(
@@ -1056,6 +1120,10 @@ class RunManager:
                 ),
                 "worker_instructions": record.worker_instructions,
                 "adk_session_id": record.adk_session_id,
+                # Repo-scoped project memory loaded at session bootstrap. The
+                # engine rebuilds the static prefix per run; it must see the
+                # same block the manager assembled, or the prompt diverges.
+                "learning_memory_block": record.learning_memory_block,
                 # Attempt number for the call ledger (issue #58 Inc 0): the
                 # engine tags its HTTP calls "retry" instead of "primary"
                 # once the recovery loop has restarted this run.

@@ -41,6 +41,11 @@ DEFAULT_LEARNING_CATEGORY = "learning"
 
 TABLE_LEARNING_MEMORY = "claudio_learning_memory"
 
+#: Header of the block rendered into the planner context. Kept distinct from
+#: the personal-memory and memory-file blocks so the model can tell where
+#: validated repository experience starts.
+LEARNING_MEMORY_HEADER = "# Project memory (learned for this repository)"
+
 SCHEMA = f"""
 CREATE TABLE IF NOT EXISTS {TABLE_LEARNING_MEMORY} (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -206,3 +211,48 @@ async def list_actioned_learnings(
     async with db.conn.execute(sql, tuple(params)) as cur:
         rows = await cur.fetchall()
     return [dict(r) for r in rows]
+
+
+def render_learning_memory_block(entries: "list[dict[str, Any]]") -> str:
+    """Render a repository's learnings into a planner-context block.
+
+    Returns ``""`` when there is nothing to say: a repository that has never
+    earned a learning pays no tokens for the section. Each line carries the
+    category and the validated content, so a known working invocation (e.g.
+    ``PYTHONPATH=benchmark``) is stated plainly for reuse.
+    """
+    if not entries:
+        return ""
+    lines = [
+        LEARNING_MEMORY_HEADER,
+        "Validated lessons from previous sessions on this repository. "
+        "Reuse them instead of rediscovering:",
+    ]
+    for entry in entries:
+        title = str(entry.get("title", "")).strip()
+        content = str(entry.get("content", "")).strip()
+        category = str(entry.get("category", "") or "").strip()
+        prefix = f"- [{category}] " if category else "- "
+        if content and content != title:
+            lines.append(f"{prefix}{title}: {content}")
+        else:
+            lines.append(f"{prefix}{title or content}")
+    return "\n".join(lines)
+
+
+async def load_project_memory_block(
+    db: Any,
+    *,
+    repo: str,
+    limit: int | None = None,
+) -> str:
+    """Load one repository's project memory, rendered for the planner context.
+
+    This is the session-bootstrap read: given the repository a session is
+    bound to, it returns the block of learnings that repository earned in
+    earlier sessions (``""`` when it has none). The scope rule of
+    :func:`list_actioned_learnings` carries over — entries saved under a
+    different repository are never rendered here.
+    """
+    entries = await list_actioned_learnings(db, repo=repo, limit=limit)
+    return render_learning_memory_block(entries)

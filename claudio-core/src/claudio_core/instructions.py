@@ -13,6 +13,7 @@ from typing import Any
 
 from .settings import AppConfig
 from .mcp_capability import detect, render_code_graph_policy
+from .learning_memory import load_project_memory_block
 from .memory import discover_memory_files, render_memory_block
 from .skill_loader import render_skill_block
 from .tools.planning import TURNS_SINCE_WRITE_NAG# Read/lookup calls made without producing any file before the write-first nudge
@@ -225,6 +226,7 @@ def build_static_instructions(
     skill_entries: list[dict[str, Any]] | None = None,
     mcp_entries: list[dict[str, Any]] | None = None,
     workspace: Path | None = None,
+    learning_memory_block: str = "",
 ) -> str:
     """Assemble the parts of the system prompt that never change during a run.
 
@@ -237,6 +239,11 @@ def build_static_instructions(
     process cwd (the legacy behaviour); callers that anchor the workspace
     themselves should pass it in so the prompt's environment block and memory
     discovery agree with the workspace the tools actually use.
+
+    ``learning_memory_block`` is the pre-rendered repo-scoped project memory
+    (see :func:`claudio_core.learning_memory.load_project_memory_block`). It
+    is loaded once at session bootstrap by :func:`build_planner_context` and
+    stays constant for the run, so it belongs in the cacheable static prefix.
     """
     if workspace is None:
         workspace = Path(config.agent.default_workspace_dir).resolve()
@@ -289,6 +296,13 @@ def build_static_instructions(
     memory_block = render_memory_block(memory_files)
     if memory_block:
         sections.append(memory_block)
+
+    # Repo-scoped project memory: validated learnings this repository earned
+    # in past sessions, loaded at session bootstrap. Placed last so the
+    # identity/procedure prefix stays byte-stable across repositories, and
+    # omitted entirely when the repository has no project memory.
+    if learning_memory_block and learning_memory_block.strip():
+        sections.append(learning_memory_block.strip())
 
     return "\n\n".join(sections)
 
@@ -370,6 +384,7 @@ def build_instructions(
     mcp_entries: list[dict[str, Any]] | None = None,
     workspace: Path | None = None,
     unfulfilled_tools: tuple[str, ...] | list[str] = (),
+    learning_memory_block: str = "",
 ) -> str:
     """Assemble the full system prompt for a run.
 
@@ -379,10 +394,44 @@ def build_instructions(
     and freezing the nudges.
     """
     return build_static_instructions(
-        config, session_id, skill_entries, mcp_entries, workspace
+        config, session_id, skill_entries, mcp_entries, workspace,
+        learning_memory_block=learning_memory_block,
     ) + render_nudges(
         turns_since_todo=turns_since_todo,
         reads_since_write=reads_since_write,
         deliverable_written=deliverable_written,
         unfulfilled_tools=unfulfilled_tools,
+    )
+
+
+async def build_planner_context(
+    db: Any,
+    repo: str,
+    config: AppConfig,
+    session_id: str,
+    *,
+    skill_entries: list[dict[str, Any]] | None = None,
+    mcp_entries: list[dict[str, Any]] | None = None,
+    workspace: Path | None = None,
+) -> str:
+    """Session-bootstrap planner context for one repository.
+
+    Loads the repository's repo-scoped project memory — the learnings it
+    earned in earlier sessions (see :mod:`claudio_core.learning_memory`) —
+    and folds it into the static planner context, so a known working
+    invocation (e.g. ``PYTHONPATH=benchmark``) is reused from the very first
+    turn instead of being rediscovered through a failed collection.
+
+    Scope rules come from the store: only learnings actioned against *this*
+    repository appear, and a repository with no project memory gets a context
+    byte-identical to :func:`build_static_instructions`.
+    """
+    block = await load_project_memory_block(db, repo=repo)
+    return build_static_instructions(
+        config,
+        session_id,
+        skill_entries,
+        mcp_entries,
+        workspace,
+        learning_memory_block=block,
     )
