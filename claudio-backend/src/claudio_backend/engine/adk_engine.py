@@ -1096,6 +1096,9 @@ class AdkEngine:
                 skill_entries=skill_entries,
                 mcp_entries=self._mcp_entries,
                 workspace=request.workspace,
+                learning_memory_block=str(
+                    request.metadata.get("learning_memory_block") or ""
+                ),
             )
         )
 
