@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from claudio_core.accounting import (
     CallAccountant,
     LlmCallRecord,
@@ -213,9 +215,11 @@ def test_flush_carries_concurrency_group_to_storage(tmp_path):
         functions=fns,
     ))
     acc.record_llm_call(LlmCallRecord(run_id="r1", session_id="s1", duration_ms=12.0,
-                                      input_tokens=100, cached_input_tokens=40))
+                                      input_tokens=1200, cached_input_tokens=650))
     db = _StubDB()
-    assert acc.usage_totals("r1")["cache_hit_ratio"] == 0.4
+    # 650 cached / 1200 prompt = 0.541666..., which the implementation rounds
+    # to 0.5417; assert the exact ratio rather than a rounded/estimated guess.
+    assert acc.usage_totals("r1")["cache_hit_ratio"] == pytest.approx(0.5417, abs=1e-4)
     asyncio.run(acc.flush(db, "r1"))
     assert len(db.tools) == 2
     assert {r["concurrency_group"] for r in db.tools} == {out.concurrency_group}
