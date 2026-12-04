@@ -3,7 +3,7 @@
 **Audience:** the executor agent. This file defines mandatory output-hygiene
 behavior for every command an executor runs.
 
-Keep command outputs small to avoid transcript pruning.
+Keep command outputs small to avoid transcript pruning
 
 Long raw dumps in the transcript get pruned by the context manager, which
 silently destroys the evidence the executor needs later in the task. Every
