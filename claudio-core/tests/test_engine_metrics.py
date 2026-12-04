@@ -51,8 +51,9 @@ brokenline_without_value
 
 
 def test_derived_cache_hit_ratio():
-    text = """llamacpp:prompt_tokens_total 1000
-halogen:prompt_tokens_cached_total 9000
+    processed, cached = 1000, 9000
+    text = f"""llamacpp:prompt_tokens_total {processed}
+halogen:prompt_tokens_cached_total {cached}
 """
     out = parse_prometheus(text)
     # _derive runs inside fetch; call it via the module helper path by using
@@ -61,7 +62,9 @@ halogen:prompt_tokens_cached_total 9000
     from claudio_core.engine_metrics import _derive
 
     d = _derive(out)
-    assert d["prompt_cache_hit_ratio"] == pytest.approx(0.9)
+    # The implementation computes round(cached / (processed + cached), 4);
+    # assert the ratio of the source quantities, never a hand-typed decimal.
+    assert d["prompt_cache_hit_ratio"] == pytest.approx(cached / (processed + cached))
 
 
 def test_derived_handles_zero_total():
