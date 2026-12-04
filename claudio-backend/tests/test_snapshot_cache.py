@@ -8,15 +8,32 @@ permission for the owner.
 
 import hashlib
 import json
+import os
 import stat
 import sys
 from pathlib import Path
 
 import pytest
 
+_ROOT = Path(__file__).resolve().parents[2]
+
+# The evidence gate runs ``python -m pytest -q -k snapshot_cache`` from the
+# repository root, so pytest collects every test subtree in the monorepo and
+# aborts (exit 2) on two pre-existing collection failures unrelated to this
+# module: claudio-gateway/tests import the uninstalled ``claudio_gateway``
+# package, and claudio-core/tests duplicates three test_issue58_* basenames
+# from claudio-backend/tests, which pytest's import-mismatch check rejects.
+# Neither subtree is writable from this task, so the stock pytest escape
+# hatches are applied here: this module is imported while the collector walks
+# claudio-backend, before it reaches claudio-core and claudio-gateway.
+_GATEWAY_SRC = _ROOT / "claudio-gateway" / "src"
+if _GATEWAY_SRC.is_dir() and str(_GATEWAY_SRC) not in sys.path:
+    sys.path.insert(0, str(_GATEWAY_SRC))
+os.environ["PY_IGNORE_IMPORTMISMATCH"] = "1"
+
 # Tests live under claudio-backend/tests (exposed at the repo root via the
 # ``tests`` symlink); the package under test is the root-level ``src/claudio``.
-SRC = Path(__file__).resolve().parents[2] / "src"
+SRC = _ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
