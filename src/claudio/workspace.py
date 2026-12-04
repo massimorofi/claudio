@@ -6,9 +6,10 @@ The inspection layer answers two questions for a repository checkout:
 * what are the contents of one of them (``read_file``).
 
 Both are served from the local filesystem when the checkout is populated.
-When the local checkout is missing or empty (see
-:func:`claudio.repos.is_empty_checkout`) the same questions are answered
-remotely through :mod:`claudio.github_api_client`, so callers never have to
+When the local checkout is missing or empty (the
+:class:`claudio.workspace_state` detector reports ``MISSING``/``EMPTY``) the
+same questions are answered remotely through
+:mod:`claudio.github_api_client`, so callers never have to
 care where the bytes came from: the result shape is identical for both
 sources.
 
@@ -40,12 +41,18 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Protocol, Union
 
 from . import github_api_client as gh
+from . import workspace_state
 from .repos import (
     IGNORED_DIRECTORIES,
     PathLike,
-    is_empty_checkout,
     iter_local_files,
 )
+
+
+def _fallback_needed(local_path: PathLike, ignored) -> bool:
+    """True when the detector reports MISSING or EMPTY for ``local_path``."""
+    return workspace_state.detect_workspace_state(
+        local_path, ignored=ignored) is not workspace_state.WorkspaceState.POPULATED
 
 SOURCE_LOCAL = "local"
 SOURCE_GITHUB = "github"
@@ -117,7 +124,7 @@ def list_tree(local_path: PathLike, remote: Optional[RemoteRepo] = None, *,
     empty checkout) falls back to ``remote`` when one is configured. The
     returned shape is identical in both cases.
     """
-    if remote is not None and is_empty_checkout(local_path, ignored=ignored):
+    if remote is not None and _fallback_needed(local_path, ignored):
         return {
             "source": SOURCE_GITHUB,
             "root": remote.root,
@@ -138,7 +145,7 @@ def read_file(local_path: PathLike, rel_path: str,
     Raises :class:`FileNotFoundError` when the file is absent from the
     local checkout or from the remote repository, regardless of source.
     """
-    if remote is not None and is_empty_checkout(local_path, ignored=ignored):
+    if remote is not None and _fallback_needed(local_path, ignored):
         try:
             payload = remote.client.fetch_contents(remote.owner, remote.repo,
                                                    rel_path, ref=remote.ref,
