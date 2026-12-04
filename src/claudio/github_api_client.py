@@ -9,12 +9,17 @@ Provides helpers to fetch:
 The API base URL and the raw host are configurable so tests can point the
 client at a mock server, and every request honours an explicit timeout.
 HTTP failures are raised as typed exceptions derived from :class:`GitHubAPIError`.
+
+:class:`GitHubInspectionClient` bundles the three strategies above for one
+repository, adding an optional token from the config/env mechanism, a
+default-branch fallback for ``ref`` and an in-memory tree cache.
 """
 
 from __future__ import annotations
 
 import base64
-from typing import Any, Callable, Dict, List, Optional
+import os
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import requests
@@ -23,18 +28,37 @@ DEFAULT_BASE_URL = "https://api.github.com"
 DEFAULT_RAW_BASE_URL = "https://raw.githubusercontent.com"
 DEFAULT_TIMEOUT = 30.0
 
+#: Environment variables consulted (in order) when no explicit token is given.
+TOKEN_ENV_VARS = ("GITHUB_TOKEN", "GH_TOKEN")
+
 Get = Callable[..., requests.Response]
+
+
+def resolve_token(token: Optional[str] = None) -> Optional[str]:
+    """Return the API token to use, honouring the config/env mechanism.
+
+    An explicit ``token`` always wins; otherwise the first non-empty value of
+    ``GITHUB_TOKEN`` / ``GH_TOKEN`` in the environment is used.
+    """
+    if token:
+        return token
+    for var in TOKEN_ENV_VARS:
+        value = os.environ.get(var)
+        if value:
+            return value
+    return None
 
 
 class GitHubAPIError(Exception):
     """Base class for every error raised by this module."""
 
     def __init__(self, message: str, *, status_code: Optional[int] = None,
-                 url: Optional[str] = None) -> None:
+                 url: Optional[str] = None, path: Optional[str] = None) -> None:
         super().__init__(message)
         self.message = message
         self.status_code = status_code
         self.url = url
+        self.path = path
 
 
 class GitHubHTTPError(GitHubAPIError):
@@ -54,19 +78,20 @@ class GitHubConnectionError(GitHubAPIError):
 
 
 def _request(get: Get, url: str, *, params: Optional[Dict[str, Any]] = None,
-             timeout: float, headers: Optional[Dict[str, str]] = None) -> requests.Response:
+             timeout: float, headers: Optional[Dict[str, str]] = None,
+             path: Optional[str] = None) -> requests.Response:
     try:
         response = get(url, params=params, timeout=timeout, headers=headers)
     except requests.exceptions.Timeout as exc:
-        raise GitHubTimeoutError(f"request timed out after {timeout}s: {url}", url=url) from exc
+        raise GitHubTimeoutError(f"request timed out after {timeout}s: {url}", url=url, path=path) from exc
     except requests.exceptions.RequestException as exc:
-        raise GitHubConnectionError(f"request failed: {url}: {exc}", url=url) from exc
+        raise GitHubConnectionError(f"request failed: {url}: {exc}", url=url, path=path) from exc
 
     status = getattr(response, "status_code", None)
     if status == 404:
-        raise GitHubNotFoundError(f"not found: {url}", status_code=status, url=url)
-    if status is not None and status >= 400:
-        raise GitHubHTTPError(f"HTTP {status} for {url}", status_code=status, url=url)
+        raise GitHubNotFoundError(f"not found: {url}", status_code=status, url=url, path=path)
+    if status is None or not 200 <= status < 300:
+        raise GitHubHTTPError(f"HTTP {status} for {url}", status_code=status, url=url, path=path)
     return response
 
 
@@ -82,7 +107,8 @@ def fetch_tree(owner: str, repo: str, ref: str, *,
     """
     get = get or requests.get
     url = f"{base_url.rstrip('/')}/repos/{owner}/{repo}/git/trees/{quote(ref, safe='')}"
-    response = _request(get, url, params={"recursive": "1"}, timeout=timeout, headers=headers)
+    response = _request(get, url, params={"recursive": "1"}, timeout=timeout,
+                        headers=headers, path=ref)
     payload = response.json()
     tree = payload.get("tree") if isinstance(payload, dict) else None
     if tree is None:
@@ -105,7 +131,7 @@ def fetch_contents(owner: str, repo: str, path: str, *,
     get = get or requests.get
     url = f"{base_url.rstrip('/')}/repos/{owner}/{repo}/contents/{quote(path, safe='/')}"
     params = {"ref": ref} if ref else None
-    response = _request(get, url, params=params, timeout=timeout, headers=headers)
+    response = _request(get, url, params=params, timeout=timeout, headers=headers, path=path)
     payload = response.json()
     if not isinstance(payload, dict):
         raise GitHubAPIError(f"unexpected contents response for {url}", url=url)
@@ -136,5 +162,126 @@ def fetch_raw(owner: str, repo: str, path: str, *,
     get = get or requests.get
     url = (f"{raw_base_url.rstrip('/')}/{owner}/{repo}/{quote(ref, safe='')}"
            f"/{quote(path, safe='/')}")
-    response = _request(get, url, timeout=timeout, headers=headers)
+    response = _request(get, url, timeout=timeout, headers=headers, path=path)
     return response.content
+
+
+class GitHubInspectionClient:
+    """Inspection client codifying the three GitHub fallback strategies.
+
+    * :meth:`list_tree` / :meth:`list_files` — recursive tree listing via
+      ``GET /repos/{owner}/{repo}/git/trees/{ref}?recursive=1``
+    * :meth:`get_contents` — directory/file metadata via
+      ``GET /repos/{owner}/{repo}/contents/{path}?ref={ref}``
+    * :meth:`get_raw_text` — file content via
+      ``raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}``
+
+    ``ref`` defaults to the repository default branch (resolved once via
+    ``GET /repos/{owner}/{repo}`` and cached). An optional token is taken
+    from the config/env mechanism (see :func:`resolve_token`) and sent as a
+    bearer header. Tree listings are cached in memory per ``(owner, repo,
+    ref)`` so repeated listings do not re-request the tree. Every non-200
+    response raises a :class:`GitHubAPIError` carrying the status and path.
+    """
+
+    def __init__(self, owner: str, repo: str, ref: Optional[str] = None, *,
+                 token: Optional[str] = None,
+                 base_url: str = DEFAULT_BASE_URL,
+                 raw_base_url: str = DEFAULT_RAW_BASE_URL,
+                 timeout: float = DEFAULT_TIMEOUT,
+                 get: Optional[Get] = None) -> None:
+        self.owner = owner
+        self.repo = repo
+        self._ref = ref
+        self.token = resolve_token(token)
+        self.base_url = base_url.rstrip("/")
+        self.raw_base_url = raw_base_url.rstrip("/")
+        self.timeout = timeout
+        self.get: Get = get or requests.get
+        self._tree_cache: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
+        self._default_branch: Optional[str] = None
+
+    # -- request plumbing -----------------------------------------------------
+
+    def _headers(self) -> Optional[Dict[str, str]]:
+        if self.token:
+            return {"Authorization": f"Bearer {self.token}"}
+        return None
+
+    @property
+    def ref(self) -> str:
+        """The effective ref: the configured one, else the default branch."""
+        if self._ref:
+            return self._ref
+        if self._default_branch is None:
+            url = f"{self.base_url}/repos/{self.owner}/{self.repo}"
+            response = _request(self.get, url, timeout=self.timeout,
+                                headers=self._headers(), path=self.repo)
+            payload = response.json()
+            branch = payload.get("default_branch") if isinstance(payload, dict) else None
+            if not branch:
+                raise GitHubAPIError(f"no default_branch in repository info: {url}",
+                                     url=url, path=self.repo)
+            self._default_branch = branch
+        return self._default_branch
+
+    def _resolve_ref(self, ref: Optional[str]) -> str:
+        return ref or self.ref
+
+    # -- strategy 1: recursive tree listing ------------------------------------
+
+    def list_tree(self, ref: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Return the recursive tree entries for ``ref`` (cached per ref)."""
+        resolved = self._resolve_ref(ref)
+        key = (self.owner, self.repo, resolved)
+        if key not in self._tree_cache:
+            url = (f"{self.base_url}/repos/{self.owner}/{self.repo}"
+                   f"/git/trees/{quote(resolved, safe='')}?recursive=1")
+            response = _request(self.get, url, timeout=self.timeout,
+                                headers=self._headers(), path=resolved)
+            payload = response.json()
+            tree = payload.get("tree") if isinstance(payload, dict) else None
+            if tree is None:
+                raise GitHubAPIError(f"malformed tree response for {url}",
+                                     url=url, path=resolved)
+            self._tree_cache[key] = tree
+        return self._tree_cache[key]
+
+    def list_files(self, ref: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Return only the blob (file) entries of the recursive tree."""
+        return [entry for entry in self.list_tree(ref) if entry.get("type") == "blob"]
+
+    # -- strategy 2: directory/file metadata -----------------------------------
+
+    def get_contents(self, path: str, ref: Optional[str] = None) -> Dict[str, Any]:
+        """Fetch metadata (and decoded content for files) for ``path``."""
+        resolved = self._resolve_ref(ref)
+        url = f"{self.base_url}/repos/{self.owner}/{self.repo}/contents/{quote(path, safe='/')}"
+        response = _request(self.get, url, params={"ref": resolved},
+                            timeout=self.timeout, headers=self._headers(), path=path)
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise GitHubAPIError(f"unexpected contents response for {url}",
+                                 url=url, path=path)
+        result = dict(payload)
+        encoded = payload.get("content")
+        if isinstance(encoded, str) and encoded:
+            try:
+                raw = base64.b64decode(encoded)
+            except (ValueError, TypeError) as exc:
+                raise GitHubAPIError(f"could not decode contents for {path}: {exc}",
+                                     url=url, path=path) from exc
+            result["raw_content"] = raw
+            result["content"] = raw.decode("utf-8", errors="replace")
+        return result
+
+    # -- strategy 3: raw file content -------------------------------------------
+
+    def get_raw_text(self, path: str, ref: Optional[str] = None) -> str:
+        """Fetch the file at ``path`` from raw.githubusercontent.com as text."""
+        resolved = self._resolve_ref(ref)
+        url = (f"{self.raw_base_url}/{self.owner}/{self.repo}"
+               f"/{quote(resolved, safe='')}/{quote(path, safe='/')}")
+        response = _request(self.get, url, timeout=self.timeout,
+                            headers=self._headers(), path=path)
+        return response.content.decode("utf-8", errors="replace")
