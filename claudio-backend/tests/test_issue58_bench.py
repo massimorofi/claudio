@@ -4,6 +4,8 @@ Run:  cd claudio-backend && .venv/bin/python -m pytest tests/test_issue58_bench.
 """
 from __future__ import annotations
 
+import pytest
+
 from claudio_core.accounting import CallAccountant, LlmCallRecord
 from claudio_core.bench import summarize
 from claudio_backend.runs.manager import RunRecord
@@ -30,7 +32,9 @@ def test_trial_from_run_reads_ledger():
     assert trial.model_calls == 2
     assert trial.input_tokens == 200
     assert trial.cached_input_tokens == 80
-    assert trial.cache_hit_ratio == 0.4
+    # 80 cached / 200 prompt tokens recorded above; assert the ratio of the
+    # source quantities, never a hand-typed decimal.
+    assert trial.cache_hit_ratio == pytest.approx(80 / 200)
     assert trial.tool_calls == 3
     assert trial.tier1_compactions == 1
     assert trial.retries == 2
