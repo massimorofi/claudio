@@ -13,11 +13,21 @@ HTTP failures are raised as typed exceptions derived from :class:`GitHubAPIError
 :class:`GitHubInspectionClient` bundles the three strategies above for one
 repository, adding an optional token from the config/env mechanism, a
 default-branch fallback for ``ref`` and an in-memory tree cache.
+
+Every fetch helper accepts an optional ``cache`` — a
+:class:`claudio.snapshot_cache.SnapshotCache` bound to the same
+``(owner, repo, ref)`` — and routes the call through it: identical requests
+for the same repo/ref are served from the local snapshot while the entry is
+fresh (zero HTTP requests) and refetched exactly once when missing or
+expired. Any cache failure (read error, materialization error, invalid
+path, unsupported cache object) degrades gracefully to a direct API call,
+so inspection keeps working even when the snapshot is unusable.
 """
 
 from __future__ import annotations
 
 import base64
+import json
 import os
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
@@ -95,16 +105,77 @@ def _request(get: Get, url: str, *, params: Optional[Dict[str, Any]] = None,
     return response
 
 
+def _cache_matches(cache: Any, owner: str, repo: str, ref: Optional[str]) -> bool:
+    """True when ``cache`` is bound to exactly this ``(owner, repo, ref)``."""
+    return (getattr(cache, "owner", None) == owner
+            and getattr(cache, "repo", None) == repo
+            and getattr(cache, "ref", None) == ref)
+
+
+def _cached_contents_payload(cache: Any, path: str) -> Dict[str, Any]:
+    """Serve the raw contents-endpoint payload for ``path`` through ``cache``.
+
+    Uses the snapshot cache's lookup/materialization machinery (TTL index,
+    read-only mirror) under a dedicated ``contents-file:`` key so repeated
+    calls for the same endpoint+path issue exactly one HTTP request while
+    the snapshot entry is fresh.
+    """
+    from . import snapshot_cache as sc  # lazy: snapshot_cache imports this module
+
+    rel = sc._validate_rel_path(path)
+    key = f"contents-file:{rel}"
+    document = f"{sc.CONTENTS_DIR}/_files/{rel}.json"
+
+    def fetch() -> bytes:
+        url = (f"{cache.base_url.rstrip('/')}/repos/{cache.owner}/{cache.repo}"
+               f"/contents/{quote(rel, safe='/')}")
+        response = _request(cache.transport, url, params={"ref": cache.ref},
+                            timeout=cache.timeout, headers=cache.headers)
+        payload = response.json()
+        if not isinstance(payload, dict):
+            raise GitHubAPIError(f"unexpected contents response for {url}", url=url)
+        return json.dumps(payload, sort_keys=True).encode("utf-8")
+
+    payload, _entry = cache._lookup(key, document, sc.ENDPOINT_CONTENTS, fetch)
+    result = json.loads(payload)
+    if not isinstance(result, dict):
+        raise GitHubAPIError(f"malformed cached contents document for {path}")
+    return result
+
+
+def _decoded_contents(payload: Dict[str, Any], path: str, url: str) -> Dict[str, Any]:
+    """Attach decoded ``content``/``raw_content`` to a contents payload."""
+    encoded = payload.get("content", "")
+    try:
+        raw = base64.b64decode(encoded) if encoded else b""
+    except (ValueError, TypeError) as exc:
+        raise GitHubAPIError(f"could not decode contents for {path}: {exc}", url=url) from exc
+
+    result = dict(payload)
+    result["raw_content"] = raw
+    result["content"] = raw.decode("utf-8", errors="replace")
+    return result
+
+
 def fetch_tree(owner: str, repo: str, ref: str, *,
                base_url: str = DEFAULT_BASE_URL,
                timeout: float = DEFAULT_TIMEOUT,
                headers: Optional[Dict[str, str]] = None,
-               get: Optional[Get] = None) -> List[Dict[str, Any]]:
+               get: Optional[Get] = None,
+               cache: Optional[Any] = None) -> List[Dict[str, Any]]:
     """Return the recursive list of tree entries for ``ref``.
 
     Calls ``GET {base_url}/repos/{owner}/{repo}/git/trees/{ref}?recursive=1``
-    and returns the parsed ``tree`` array from the response body.
+    and returns the parsed ``tree`` array from the response body. When
+    ``cache`` is a snapshot cache bound to the same ``(owner, repo, ref)``,
+    the call is routed through it; any cache failure falls back to the
+    direct API call.
     """
+    if cache is not None and _cache_matches(cache, owner, repo, ref):
+        try:
+            return cache.get_tree()
+        except Exception:
+            pass  # cache failure: degrade to a direct API call
     get = get or requests.get
     url = f"{base_url.rstrip('/')}/repos/{owner}/{repo}/git/trees/{quote(ref, safe='')}"
     response = _request(get, url, params={"recursive": "1"}, timeout=timeout,
@@ -121,13 +192,24 @@ def fetch_contents(owner: str, repo: str, path: str, *,
                    base_url: str = DEFAULT_BASE_URL,
                    timeout: float = DEFAULT_TIMEOUT,
                    headers: Optional[Dict[str, str]] = None,
-                   get: Optional[Get] = None) -> Dict[str, Any]:
+                   get: Optional[Get] = None,
+                   cache: Optional[Any] = None) -> Dict[str, Any]:
     """Fetch file metadata and decoded contents for ``path``.
 
     Calls ``GET {base_url}/repos/{owner}/{repo}/contents/{path}`` and returns
     a dict with the entry metadata plus ``content`` (decoded text) and
-    ``raw_content`` (decoded bytes).
+    ``raw_content`` (decoded bytes). When ``cache`` is a snapshot cache bound
+    to the same ``(owner, repo, ref)`` (an explicit ``ref`` is required), the
+    call is routed through it; any cache failure falls back to the direct
+    API call.
     """
+    if (cache is not None and ref is not None
+            and _cache_matches(cache, owner, repo, ref)):
+        try:
+            return _decoded_contents(_cached_contents_payload(cache, path),
+                                     path, f"snapshot-cache:{cache.snapshot_dir}")
+        except Exception:
+            pass  # cache failure: degrade to a direct API call
     get = get or requests.get
     url = f"{base_url.rstrip('/')}/repos/{owner}/{repo}/contents/{quote(path, safe='/')}"
     params = {"ref": ref} if ref else None
@@ -135,17 +217,7 @@ def fetch_contents(owner: str, repo: str, path: str, *,
     payload = response.json()
     if not isinstance(payload, dict):
         raise GitHubAPIError(f"unexpected contents response for {url}", url=url)
-
-    encoded = payload.get("content", "")
-    try:
-        raw = base64.b64decode(encoded) if encoded else b""
-    except (ValueError, TypeError) as exc:
-        raise GitHubAPIError(f"could not decode contents for {path}: {exc}", url=url) from exc
-
-    result = dict(payload)
-    result["raw_content"] = raw
-    result["content"] = raw.decode("utf-8", errors="replace")
-    return result
+    return _decoded_contents(payload, path, url)
 
 
 def fetch_raw(owner: str, repo: str, path: str, *,
@@ -153,12 +225,20 @@ def fetch_raw(owner: str, repo: str, path: str, *,
               raw_base_url: str = DEFAULT_RAW_BASE_URL,
               timeout: float = DEFAULT_TIMEOUT,
               headers: Optional[Dict[str, str]] = None,
-              get: Optional[Get] = None) -> bytes:
+              get: Optional[Get] = None,
+              cache: Optional[Any] = None) -> bytes:
     """Fetch raw file bytes from ``raw.githubusercontent.com``.
 
     Calls ``GET {raw_base_url}/{owner}/{repo}/{ref}/{path}`` and returns the
-    response body as bytes.
+    response body as bytes. When ``cache`` is a snapshot cache bound to the
+    same ``(owner, repo, ref)``, the call is routed through it; any cache
+    failure falls back to the direct API call.
     """
+    if cache is not None and _cache_matches(cache, owner, repo, ref):
+        try:
+            return cache.get_file(path)
+        except Exception:
+            pass  # cache failure: degrade to a direct API call
     get = get or requests.get
     url = (f"{raw_base_url.rstrip('/')}/{owner}/{repo}/{quote(ref, safe='')}"
            f"/{quote(path, safe='/')}")
