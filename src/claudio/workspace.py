@@ -29,9 +29,17 @@ Result shapes
      "content": "<decoded text>",
      "size": <byte length>}
 
-A custom client (anything exposing ``fetch_tree`` / ``fetch_contents`` with
-the :mod:`claudio.github_api_client` signatures) can be injected through
-:class:`RemoteRepo`, which is also how tests mock the remote source.
+A custom client (anything exposing ``fetch_repo`` / ``fetch_tree`` /
+``fetch_contents`` with the :mod:`claudio.github_api_client` signatures) can
+be injected through :class:`RemoteRepo`, which is also how tests mock the
+remote source.
+
+When a :class:`RemoteRepo` does not pin an explicit ``ref``, the fallback
+first calls ``GET /repos/{owner}/{repo}`` and reads the ``default_branch``
+field from that metadata response, then uses it for the subsequent
+``GET /repos/{owner}/{repo}/git/trees/{branch}?recursive=1`` request. A
+missing or failed default-branch lookup raises :class:`GitHubAPIError`
+instead of silently assuming a branch name.
 """
 
 from __future__ import annotations
@@ -59,7 +67,10 @@ SOURCE_GITHUB = "github"
 
 
 class RemoteClient(Protocol):
-    """Structural type for anything that can serve tree/contents remotely."""
+    """Structural type for anything that can serve repo/tree/contents remotely."""
+
+    def fetch_repo(self, owner: str, repo: str, **kwargs: Any) -> Dict[str, Any]:
+        ...
 
     def fetch_tree(self, owner: str, repo: str, ref: str, **kwargs: Any) -> List[Dict[str, Any]]:
         ...
@@ -71,17 +82,51 @@ class RemoteClient(Protocol):
 
 @dataclass
 class RemoteRepo:
-    """Coordinates of the GitHub repository backing a local checkout."""
+    """Coordinates of the GitHub repository backing a local checkout.
+
+    ``ref`` pins the branch/tag/SHA to read remotely. When it is ``None``
+    the branch is discovered lazily: the client's ``fetch_repo`` metadata
+    response is queried for its ``default_branch`` field on first use and
+    the result is cached in ``resolved_ref``.
+    """
 
     owner: str
     repo: str
-    ref: str = "main"
+    ref: Optional[str] = None
     client: RemoteClient = gh
     request_kwargs: Dict[str, Any] = field(default_factory=dict)
+    resolved_ref: Optional[str] = field(default=None, repr=False)
+
+    def resolve_ref(self) -> str:
+        """Return the ref to read, discovering ``default_branch`` if needed.
+
+        Raises :class:`claudio.github_api_client.GitHubAPIError` when the
+        repository metadata response does not carry a usable
+        ``default_branch`` value.
+        """
+        if self.ref is not None:
+            return self.ref
+        if self.resolved_ref is None:
+            fetch_repo = getattr(self.client, "fetch_repo", None)
+            if fetch_repo is None:
+                raise gh.GitHubAPIError(
+                    f"cannot resolve default_branch for {self.owner}/{self.repo}: "
+                    f"no ref is pinned and the remote client does not provide fetch_repo"
+                )
+            payload = fetch_repo(self.owner, self.repo, **self.request_kwargs)
+            branch = payload.get("default_branch") if isinstance(payload, dict) else None
+            if not isinstance(branch, str) or not branch:
+                raise gh.GitHubAPIError(
+                    f"repository metadata for {self.owner}/{self.repo} does not "
+                    f"include a non-empty default_branch"
+                )
+            self.resolved_ref = branch
+        return self.resolved_ref
 
     @property
     def root(self) -> str:
-        return f"{self.owner}/{self.repo}@{self.ref}"
+        ref = self.ref if self.ref is not None else self.resolved_ref
+        return f"{self.owner}/{self.repo}@{ref}"
 
 
 def _local_file_entries(local_path: PathLike, ignored: Iterable[str]) -> List[Dict[str, Any]]:
@@ -101,7 +146,8 @@ def _local_file_entries(local_path: PathLike, ignored: Iterable[str]) -> List[Di
 
 
 def _remote_file_entries(remote: RemoteRepo) -> List[Dict[str, Any]]:
-    tree = remote.client.fetch_tree(remote.owner, remote.repo, remote.ref,
+    ref = remote.resolve_ref()
+    tree = remote.client.fetch_tree(remote.owner, remote.repo, ref,
                                     **remote.request_kwargs)
     entries: List[Dict[str, Any]] = []
     for item in tree:
@@ -125,10 +171,11 @@ def list_tree(local_path: PathLike, remote: Optional[RemoteRepo] = None, *,
     returned shape is identical in both cases.
     """
     if remote is not None and _fallback_needed(local_path, ignored):
+        files = _remote_file_entries(remote)
         return {
             "source": SOURCE_GITHUB,
             "root": remote.root,
-            "files": _remote_file_entries(remote),
+            "files": files,
         }
     return {
         "source": SOURCE_LOCAL,
@@ -146,9 +193,10 @@ def read_file(local_path: PathLike, rel_path: str,
     local checkout or from the remote repository, regardless of source.
     """
     if remote is not None and _fallback_needed(local_path, ignored):
+        ref = remote.resolve_ref()
         try:
             payload = remote.client.fetch_contents(remote.owner, remote.repo,
-                                                   rel_path, ref=remote.ref,
+                                                   rel_path, ref=ref,
                                                    **remote.request_kwargs)
         except gh.GitHubNotFoundError as exc:
             raise FileNotFoundError(f"No such file in {remote.root}: {rel_path}") from exc

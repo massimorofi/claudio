@@ -2,6 +2,8 @@
 
 Provides helpers to fetch:
 
+* repository metadata via ``GET /repos/{owner}/{repo}`` (used to discover the
+  ``default_branch`` before requesting a tree)
 * a recursive git tree via ``GET /repos/{owner}/{repo}/git/trees/{ref}?recursive=1``
 * file contents via ``GET /repos/{owner}/{repo}/contents/{path}``
 * raw file bytes via ``raw.githubusercontent.com``
@@ -110,6 +112,50 @@ def _cache_matches(cache: Any, owner: str, repo: str, ref: Optional[str]) -> boo
     return (getattr(cache, "owner", None) == owner
             and getattr(cache, "repo", None) == repo
             and getattr(cache, "ref", None) == ref)
+
+
+def fetch_repo(owner: str, repo: str, *,
+               base_url: str = DEFAULT_BASE_URL,
+               timeout: float = DEFAULT_TIMEOUT,
+               headers: Optional[Dict[str, str]] = None,
+               get: Optional[Get] = None) -> Dict[str, Any]:
+    """Return the repository metadata object for ``owner``/``repo``.
+
+    Calls ``GET {base_url}/repos/{owner}/{repo}`` and returns the parsed
+    JSON body, which includes the ``default_branch`` field.
+    """
+    get = get or requests.get
+    url = f"{base_url.rstrip('/')}/repos/{owner}/{repo}"
+    response = _request(get, url, timeout=timeout, headers=headers)
+    payload = response.json()
+    if not isinstance(payload, dict):
+        raise GitHubAPIError(f"unexpected repository metadata for {url}", url=url)
+    return payload
+
+
+def fetch_default_branch(owner: str, repo: str, *,
+                         base_url: str = DEFAULT_BASE_URL,
+                         timeout: float = DEFAULT_TIMEOUT,
+                         headers: Optional[Dict[str, str]] = None,
+                         get: Optional[Get] = None) -> str:
+    """Return the repository's ``default_branch``.
+
+    Calls :func:`fetch_repo` (``GET {base_url}/repos/{owner}/{repo}``) and
+    reads the ``default_branch`` field from the response. Raises
+    :class:`GitHubAPIError` when the field is missing or empty instead of
+    silently assuming a branch name.
+    """
+    url = f"{base_url.rstrip('/')}/repos/{owner}/{repo}"
+    payload = fetch_repo(owner, repo, base_url=base_url, timeout=timeout,
+                         headers=headers, get=get)
+    branch = payload.get("default_branch")
+    if not isinstance(branch, str) or not branch:
+        raise GitHubAPIError(
+            f"repository metadata for {owner}/{repo} does not include a "
+            f"non-empty default_branch: {url}",
+            url=url,
+        )
+    return branch
 
 
 def _cached_contents_payload(cache: Any, path: str) -> Dict[str, Any]:

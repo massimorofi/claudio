@@ -35,10 +35,17 @@ MOCK_CONTENTS = {
 class FakeClient:
     """Stand-in for claudio.github_api_client recording every call."""
 
-    def __init__(self, tree=None, contents=None):
+    def __init__(self, tree=None, contents=None, repo_meta=None):
         self.tree = tree if tree is not None else MOCK_TREE
         self.contents = contents if contents is not None else MOCK_CONTENTS
+        self.repo_meta = repo_meta if repo_meta is not None else {"default_branch": "develop"}
         self.calls = []
+
+    def fetch_repo(self, owner, repo, **kwargs):
+        self.calls.append(("fetch_repo", owner, repo))
+        if isinstance(self.repo_meta, Exception):
+            raise self.repo_meta
+        return self.repo_meta
 
     def fetch_tree(self, owner, repo, ref, **kwargs):
         self.calls.append(("fetch_tree", owner, repo, ref))
@@ -51,8 +58,18 @@ class FakeClient:
         raise gh.GitHubNotFoundError(f"not found: {path}", status_code=404)
 
 
+class NoRepoMetaClient(FakeClient):
+    """Client without a usable ``fetch_repo``, for unpinned-ref error coverage."""
+
+    fetch_repo = None  # type: ignore[assignment]
+
+
 def make_remote(client):
     return ws.RemoteRepo(owner="octo", repo="demo", ref="main", client=client)
+
+
+def make_unpinned_remote(client):
+    return ws.RemoteRepo(owner="octo", repo="demo", client=client)
 
 
 # --- empty / missing local checkout -> remote fallback ---------------------
@@ -174,3 +191,66 @@ def test_result_shape_is_source_agnostic(tmp_path):
     local_file = ws.read_file(populated, "README.md", remote)
     remote_file = ws.read_file(empty, "README.md", remote)
     assert local_file.keys() == remote_file.keys()
+
+
+# --- default-branch discovery (no pinned ref) --------------------------------
+
+
+def test_unpinned_ref_resolves_default_branch_before_fetching_tree(tmp_path):
+    client = FakeClient(repo_meta={"default_branch": "develop"})
+    result = ws.list_tree(tmp_path, make_unpinned_remote(client))
+
+    assert result["source"] == "github"
+    assert result["root"] == "octo/demo@develop"
+    assert client.calls == [
+        ("fetch_repo", "octo", "demo"),
+        ("fetch_tree", "octo", "demo", "develop"),
+    ]
+
+
+def test_default_branch_is_resolved_once_and_cached(tmp_path):
+    client = FakeClient(repo_meta={"default_branch": "develop"})
+    remote = make_unpinned_remote(client)
+
+    ws.list_tree(tmp_path, remote)
+    ws.list_tree(tmp_path, remote)
+
+    assert [call[0] for call in client.calls] == ["fetch_repo", "fetch_tree", "fetch_tree"]
+
+
+def test_read_file_uses_resolved_default_branch(tmp_path):
+    client = FakeClient(repo_meta={"default_branch": "develop"})
+    result = ws.read_file(tmp_path, "README.md", make_unpinned_remote(client))
+
+    assert result["source"] == "github"
+    assert result["content"] == "# hello\n"
+    assert client.calls == [
+        ("fetch_repo", "octo", "demo"),
+        ("fetch_contents", "octo", "demo", "README.md", "develop"),
+    ]
+
+
+def test_explicit_ref_skips_repo_metadata_lookup(tmp_path):
+    client = FakeClient(repo_meta={"default_branch": "develop"})
+    result = ws.list_tree(tmp_path, make_remote(client))
+
+    assert result["root"] == "octo/demo@main"
+    assert client.calls == [("fetch_tree", "octo", "demo", "main")]
+
+
+def test_missing_default_branch_field_raises_clear_error(tmp_path):
+    client = FakeClient(repo_meta={"name": "demo"})
+    with pytest.raises(gh.GitHubAPIError, match="default_branch"):
+        ws.list_tree(tmp_path, make_unpinned_remote(client))
+
+
+def test_failed_repo_lookup_propagates(tmp_path):
+    client = FakeClient(repo_meta=gh.GitHubNotFoundError("not found", status_code=404))
+    with pytest.raises(gh.GitHubNotFoundError):
+        ws.list_tree(tmp_path, make_unpinned_remote(client))
+
+
+def test_client_without_fetch_repo_and_unpinned_ref_raises(tmp_path):
+    client = NoRepoMetaClient()
+    with pytest.raises(gh.GitHubAPIError, match="fetch_repo"):
+        ws.list_tree(tmp_path, make_unpinned_remote(client))

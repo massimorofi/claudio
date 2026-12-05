@@ -49,11 +49,11 @@ def test_fetch_tree_returns_parsed_entries():
         {"path": "src", "mode": "040000", "type": "tree", "sha": "b" * 40},
     ]
     fake = FakeGet(FakeResponse(200, json_data={"sha": "c" * 40, "tree": entries}))
-    tree = ghc.fetch_tree("octo", "repo", "main", base_url=BASE, get=fake)
+    tree = ghc.fetch_tree("octo", "repo", "trunk", base_url=BASE, get=fake)
 
     assert tree == entries
     call = fake.calls[0]
-    assert call["url"] == f"{BASE}/repos/octo/repo/git/trees/main"
+    assert call["url"] == f"{BASE}/repos/octo/repo/git/trees/trunk"
     assert call["params"] == {"recursive": "1"}
     assert call["timeout"] == ghc.DEFAULT_TIMEOUT
 
@@ -62,6 +62,41 @@ def test_fetch_tree_sends_configured_timeout():
     fake = FakeGet(FakeResponse(200, json_data={"tree": []}))
     ghc.fetch_tree("o", "r", "ref", base_url=BASE, timeout=7.5, get=fake)
     assert fake.calls[0]["timeout"] == 7.5
+
+
+def test_fetch_repo_returns_metadata():
+    payload = {"full_name": "octo/repo", "default_branch": "develop"}
+    fake = FakeGet(FakeResponse(200, json_data=payload))
+    result = ghc.fetch_repo("octo", "repo", base_url=BASE, get=fake)
+
+    assert result == payload
+    assert fake.calls[0]["url"] == f"{BASE}/repos/octo/repo"
+
+
+def test_fetch_default_branch_reads_default_branch_field():
+    fake = FakeGet(FakeResponse(200, json_data={"default_branch": "release/v2"}))
+    branch = ghc.fetch_default_branch("octo", "repo", base_url=BASE, get=fake)
+
+    assert branch == "release/v2"
+    assert fake.calls[0]["url"] == f"{BASE}/repos/octo/repo"
+
+
+def test_fetch_default_branch_missing_field_raises():
+    fake = FakeGet(FakeResponse(200, json_data={"name": "repo"}))
+    with pytest.raises(ghc.GitHubAPIError, match="default_branch"):
+        ghc.fetch_default_branch("octo", "repo", base_url=BASE, get=fake)
+
+
+def test_fetch_default_branch_empty_field_raises():
+    fake = FakeGet(FakeResponse(200, json_data={"default_branch": ""}))
+    with pytest.raises(ghc.GitHubAPIError, match="default_branch"):
+        ghc.fetch_default_branch("octo", "repo", base_url=BASE, get=fake)
+
+
+def test_fetch_default_branch_http_error_propagates():
+    fake = FakeGet(FakeResponse(404, json_data={"message": "Not Found"}))
+    with pytest.raises(ghc.GitHubNotFoundError):
+        ghc.fetch_default_branch("octo", "missing", base_url=BASE, get=fake)
 
 
 def test_fetch_contents_returns_decoded_file_data():
