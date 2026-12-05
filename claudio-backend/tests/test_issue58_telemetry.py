@@ -214,12 +214,13 @@ def test_flush_carries_concurrency_group_to_storage(tmp_path):
         ctx, [{"name": "slow_read", "args": {"delay": 0.005, "i": i}} for i in range(2)],
         functions=fns,
     ))
+    cached, prompt = 650, 1200
     acc.record_llm_call(LlmCallRecord(run_id="r1", session_id="s1", duration_ms=12.0,
-                                      input_tokens=1200, cached_input_tokens=650))
+                                      input_tokens=prompt, cached_input_tokens=cached))
     db = _StubDB()
-    # 650 cached / 1200 prompt = 0.541666..., which the implementation rounds
-    # to 0.5417; assert the exact ratio rather than a rounded/estimated guess.
-    assert acc.usage_totals("r1")["cache_hit_ratio"] == pytest.approx(0.5417, abs=1e-4)
+    # The implementation rounds the ratio to 4 decimals; assert the expected
+    # value as the ratio of the source quantities, never a rounded constant.
+    assert acc.usage_totals("r1")["cache_hit_ratio"] == pytest.approx(cached / prompt, abs=1e-4)
     asyncio.run(acc.flush(db, "r1"))
     assert len(db.tools) == 2
     assert {r["concurrency_group"] for r in db.tools} == {out.concurrency_group}

@@ -239,7 +239,7 @@ def test_accountant_buffers_and_aggregates_per_run():
     # The unmeasured compaction call contributes no tokens.
     assert totals["input_tokens"] == 100
     assert totals["cached_input_tokens"] == 50
-    assert totals["cache_hit_ratio"] == 0.5
+    assert totals["cache_hit_ratio"] == pytest.approx(50 / 100)
     assert totals["calls"] == 2
     assert acc.lifecycle("r1")["model_calls"] == 2
 
@@ -286,7 +286,7 @@ def test_accountant_feeds_metrics():
     assert snap["llm_calls_total"] == 2
     assert snap["llm_errors_total"] == 1
     assert snap["cached_input_tokens_total"] == 5
-    assert snap["prompt_cache_hit_ratio"] == 0.5
+    assert snap["prompt_cache_hit_ratio"] == pytest.approx(5 / 10)
     assert snap["latency_p50_ms"] > 0  # dead counter now fed
 
 
