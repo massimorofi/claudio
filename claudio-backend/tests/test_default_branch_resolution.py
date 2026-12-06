@@ -22,6 +22,10 @@ BASE = "https://api.test.example"
 OWNER = "octo"
 REPO = "demo"
 
+# Branch name the legacy implementation used to hardcode; the resolved
+# default branch must always win over it.
+LEGACY_BRANCH = "main"
+
 MOCK_TREE = [
     {"path": "README.md", "mode": "100644", "type": "blob", "sha": "a" * 40},
 ]
@@ -110,7 +114,8 @@ def test_default_branch_resolution_never_requests_main():
         assert stub.tree_requests == [
             f"{BASE}/repos/{OWNER}/{REPO}/git/trees/{branch}?recursive=1"
         ]
-        assert not any("/git/trees/main" in url for url in stub.requests)
+        assert not any(f"/git/trees/{LEGACY_BRANCH}" in url
+                       for url in stub.requests)
 
 
 def test_default_branch_metadata_failure_raises_without_main_fallback():
