@@ -26,6 +26,15 @@ the tree and cached files are refetched, so later workflows never ground
 plans on stale tree/file contents. A failing SHA probe degrades gracefully
 to serving the (still TTL-fresh) cache.
 
+Eager prefetch (``prefetch()``) materializes a whole snapshot in a single
+pass when remote-inspection mode starts: one tree fetch, one raw fetch per
+referenced file, and the directory listings derived locally from the tree
+(zero contents-endpoint round-trips), so later tree/contents/raw lookups
+are served from the snapshot instead of issuing per-call requests. The
+pass routes every fetch through the normal lookup path, so the TTL and the
+SHA invalidation policy above are honoured: a fresh snapshot prefetches
+nothing and a stale one refetches exactly once.
+
 Materialized files are written ``0o444`` inside ``0o555`` directories so the
 snapshot can be consumed by grep/read tooling without mutation risk; the
 cache unseals the path chain itself when it needs to refresh an entry.
@@ -40,6 +49,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import posixpath
 import shutil
 import time
 from pathlib import Path
@@ -197,6 +207,109 @@ class SnapshotCache:
         if not isinstance(sha, str) or not sha:
             raise SnapshotCacheError(f"no commit sha for ref {self.ref!r} at {url}")
         return sha
+
+    # -- eager prefetch ---------------------------------------------------------
+
+    def prefetch(self, paths: Optional[List[str]] = None) -> Dict[str, Any]:
+        """Materialize the tree and referenced file contents in one pass.
+
+        Fetches the recursive tree once, then the raw bytes of every
+        referenced file — all blob entries of the tree by default, or
+        exactly ``paths`` when given — then derives the directory listings
+        from the tree and materializes them locally (no contents-endpoint
+        round-trip). Every fetch goes through the normal lookup path, so
+        the TTL and the explicit SHA invalidation policy are honoured: a
+        fresh snapshot is served with zero fetches, a stale one refetches
+        exactly once.
+
+        Returns a summary of what the pass did: the tree status
+        (``"fetched"``/``"served"``), the tree entries themselves, the
+        file paths fetched versus served from the snapshot, and the
+        directories whose listings were (re)materialized.
+        """
+        tree_before = self.entry("tree")
+        tree = self.get_tree()
+        tree_after = self.entry("tree")
+        tree_fetched = not (tree_before and tree_after
+                            and tree_before.get("fetched_at") == tree_after.get("fetched_at"))
+
+        if paths is None:
+            targets = [str(item["path"]) for item in tree
+                       if item.get("type") == "blob" and item.get("path")]
+        else:
+            targets = [str(path) for path in paths]
+
+        files_fetched: List[str] = []
+        files_served: List[str] = []
+        for rel in targets:
+            key = f"raw:{rel}"
+            before = self.entry(key)
+            self.get_file(rel)
+            after = self.entry(key)
+            if before and after and before.get("fetched_at") == after.get("fetched_at"):
+                files_served.append(rel)
+            else:
+                files_fetched.append(rel)
+
+        listings = self._materialize_directory_listings(tree)
+        return {
+            "tree": "fetched" if tree_fetched else "served",
+            "entries": tree,
+            "files_fetched": files_fetched,
+            "files_served": files_served,
+            "listings_materialized": listings,
+        }
+
+    def _materialize_directory_listings(self, tree: List[Dict[str, Any]]) -> List[str]:
+        """Derive directory listings from the tree and store them locally.
+
+        The recursive tree already contains every path, so the contents
+        listings can be computed without any HTTP call and materialized
+        under the same keys ``get_directory`` uses, letting later contents
+        lookups be served from the snapshot. Entries already fresh in the
+        index are left untouched; derived documents are flagged so they can
+        be told apart from endpoint responses.
+        """
+        listings: Dict[str, List[Dict[str, Any]]] = {}
+        for item in tree:
+            path = str(item.get("path", ""))
+            if not path:
+                continue
+            parent = posixpath.dirname(path)
+            listings.setdefault(parent, []).append({
+                "name": posixpath.basename(path),
+                "path": path,
+                "type": "dir" if item.get("type") == "tree" else "file",
+                "sha": item.get("sha"),
+                "size": item.get("size", 0),
+            })
+
+        now = self.clock()
+        index = self._load_index()
+        materialized: List[str] = []
+        for dir_path in sorted(listings):
+            key = f"contents:{dir_path}"
+            rel = f"{CONTENTS_DIR}/{dir_path or ROOT_LISTING}.json"
+            existing = index.get(key)
+            if (existing and self._is_fresh(existing, now)
+                    and (self.snapshot_dir / str(existing.get("path", ""))).is_file()):
+                continue
+            entries = sorted(listings[dir_path], key=lambda e: e["path"])
+            payload = _canonical_json(entries)
+            self._materialize(rel, payload)
+            index[key] = {
+                "endpoint": ENDPOINT_CONTENTS,
+                "path": rel,
+                "sha": hashlib.sha256(payload).hexdigest(),
+                "etag": None,
+                "fetched_at": now,
+                "ttl": self.ttl,
+                "derived": True,
+            }
+            materialized.append(dir_path)
+        if materialized:
+            self._save_index(index)
+        return materialized
 
     # -- fetchers (exactly one HTTP call each) ----------------------------
 
