@@ -253,6 +253,20 @@ class AgentConfig(BaseModel):
     # ``claudio_backend.paths`` still refuses ``/``, ``/home``, ``/etc`` and the
     # other system roots, so the default is safe; set this to tighten it.
     workspace_allowed_roots: list[str] = Field(default_factory=list)
+    # When a session is created (or resumed) with a workspace that does not
+    # exist inside this process's filesystem, bind-mount it on the fly from
+    # ``workspace_host_mirror`` at the same absolute path. This is how a
+    # containerised backend serves an arbitrary host directory chosen by a
+    # client (e.g. the VS Code extension sends the open folder's host path)
+    # without any per-project static mount. Requires the deployment to expose
+    # the host filesystem at the mirror path and to grant the container the
+    # privilege to mount (see docker/backend/Dockerfile + clams compose).
+    # Off by default; a no-op when the requested path already exists.
+    workspace_auto_mount: bool = False
+    # Directory inside the container that mirrors the host filesystem root
+    # (compose: ``- /:/host:rslave``). Only consulted when
+    # ``workspace_auto_mount`` is enabled.
+    workspace_host_mirror: str = "/host"
     context_window: int = 32768
     compaction_reserve: int = 8192
     # HTTP timeout for the compaction summarizer call specifically. Compaction is

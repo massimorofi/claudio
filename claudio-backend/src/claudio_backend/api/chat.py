@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 from claudio_core.file_context import compose_message_with_files
 
 from .deps import require_auth, ApiError
+from ..mounts import ensure_host_workspace
 from ..paths import validate_workspace_dir, WorkspaceValidationError
 
 router = APIRouter()
@@ -39,7 +40,11 @@ async def _bind_workspace(
     if is_new:
         raw = body.get("workspace_dir") or supervisor.config.agent.default_workspace_dir
         try:
-            ws = validate_workspace_dir(raw, allowed_roots=allowed)
+            # Bind-mount a missing host workspace on the fly (no-op when
+            # disabled or the path exists). Mounted paths skip the static
+            # allowlist; the dangerous-root backstop still applies.
+            mounted = ensure_host_workspace(raw, supervisor.config)
+            ws = validate_workspace_dir(raw, allowed_roots=[] if mounted else allowed)
         except WorkspaceValidationError as e:
             raise ApiError(422, "validation_error", f"Invalid workspace: {e}")
         ws.mkdir(parents=True, exist_ok=True)
@@ -62,7 +67,13 @@ async def _bind_workspace(
         return ws, rec["id"]
 
     try:
-        ws = validate_workspace_dir(stored, allowed_roots=allowed, must_exist=True)
+        # Bind mounts do not survive a container restart, so re-mount the
+        # stored host workspace before trusting it (no-op when disabled or
+        # the path exists).
+        mounted = ensure_host_workspace(stored, supervisor.config)
+        ws = validate_workspace_dir(
+            stored, allowed_roots=[] if mounted else allowed, must_exist=True
+        )
     except WorkspaceValidationError as e:
         raise ApiError(
             409,

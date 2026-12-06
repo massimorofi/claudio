@@ -12,6 +12,7 @@ from claudio_core.tools import session_search as session_search_tool
 
 from .app import mount_memory
 from .deps import require_auth, ApiError
+from ..mounts import ensure_host_workspace
 from ..paths import validate_workspace_dir, WorkspaceValidationError
 
 router = APIRouter()
@@ -220,7 +221,12 @@ async def create_session(request: Request) -> dict:
     title = body.get("title") or "New session"
     allowed = supervisor.config.agent.workspace_allowed_roots
     try:
-        ws = validate_workspace_dir(raw, allowed_roots=allowed)
+        # Container deployments: bind-mount the requested host directory on
+        # the fly (no-op when disabled or the path already exists). A mounted
+        # workspace is exempt from the static allowlist — enabling auto-mount
+        # is the operator opting into arbitrary host directories.
+        mounted = ensure_host_workspace(raw, supervisor.config)
+        ws = validate_workspace_dir(raw, allowed_roots=[] if mounted else allowed)
     except WorkspaceValidationError as e:
         raise ApiError(422, "validation_error", f"Invalid workspace: {e}")
     ws.mkdir(parents=True, exist_ok=True)

@@ -1,4 +1,4 @@
-# Claudio
+# ![image](claudio-frontend/public/claudio-icon-128.png) Claudio
 
 A local-first agentic coding assistant: a chat surface that drives real tools in a
 workspace, with human approval on destructive actions, budget tracking, context

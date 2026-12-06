@@ -38,13 +38,23 @@ ENV PYTHONUNBUFFERED=1 \
 # git/curl: the agent's run_command and web_fetch tools assume a normal shell
 # environment. ca-certificates is required for the https MCP server and any
 # https LLM endpoint. tzdata for TZ handling.
+# sudo: the backend runs as the unprivileged claudio user, but the
+# on-demand workspace bind mounts (agent.workspace_auto_mount) need root.
+# The sudoers rule below allows exactly `mount --bind` from the host mirror
+# and nothing else; the container also needs CAP_SYS_ADMIN (see clams
+# docker-compose.yml) for the mount to succeed.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         git \
         curl \
         ca-certificates \
         tzdata \
         procps \
-    && rm -rf /var/lib/apt/lists/*
+        sudo \
+    && rm -rf /var/lib/apt/lists/* \
+    && echo 'claudio ALL=(root) NOPASSWD: /usr/bin/mount --bind /host/* *' \
+         > /etc/sudoers.d/claudio-mount \
+    && chmod 0440 /etc/sudoers.d/claudio-mount \
+    && visudo -cf /etc/sudoers.d/claudio-mount
 
 # Unprivileged runtime user. Defaults match the host user (uid/gid 1000) so
 # bind-mounted repos stay writable without group gymnastics; override at build

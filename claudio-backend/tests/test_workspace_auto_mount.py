@@ -1,0 +1,131 @@
+"""Tests for ``ensure_host_workspace`` (on-demand workspace bind mounts).
+
+The real ``mount`` syscall is never invoked: ``subprocess.run`` is
+monkeypatched. These cover the decision logic — when a mount is attempted,
+when it is skipped, and how failures surface.
+"""
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from claudio_backend import mounts
+from claudio_backend.paths import WorkspaceValidationError
+
+
+def make_config(*, auto_mount: bool, mirror: str | None) -> SimpleNamespace:
+    return SimpleNamespace(
+        agent=SimpleNamespace(
+            workspace_auto_mount=auto_mount,
+            workspace_host_mirror=mirror if mirror is not None else "",
+        )
+    )
+
+
+@pytest.fixture
+def recorded(monkeypatch):
+    """Capture subprocess.run calls; succeed by default."""
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(mounts.subprocess, "run", fake_run)
+    return calls
+
+
+def test_disabled_is_noop(tmp_path, recorded):
+    mirror = tmp_path / "host"
+    target = tmp_path / "ws"
+    (mirror / target.relative_to("/")).mkdir(parents=True)
+    cfg = make_config(auto_mount=False, mirror=str(mirror))
+    assert mounts.ensure_host_workspace(str(target), cfg) is False
+    assert recorded == []
+
+
+def test_existing_path_is_noop(tmp_path, recorded):
+    target = tmp_path / "ws"
+    target.mkdir()
+    cfg = make_config(auto_mount=True, mirror=str(tmp_path / "host"))
+    assert mounts.ensure_host_workspace(str(target), cfg) is False
+    assert recorded == []
+
+
+def test_mounts_missing_path_from_mirror(tmp_path, recorded):
+    mirror = tmp_path / "host"
+    target = tmp_path / "ws"
+    src = mirror / target.relative_to("/")
+    src.mkdir(parents=True)
+    cfg = make_config(auto_mount=True, mirror=str(mirror))
+    assert mounts.ensure_host_workspace(str(target), cfg) is True
+    assert recorded == [["sudo", "-n", "mount", "--bind", str(src), str(target)]]
+    assert target.is_dir()  # mountpoint created
+
+
+def test_relative_path_is_noop(tmp_path, recorded):
+    cfg = make_config(auto_mount=True, mirror=str(tmp_path / "host"))
+    assert mounts.ensure_host_workspace("some/relative/dir", cfg) is False
+    assert recorded == []
+
+
+def test_no_mirror_configured_is_noop(tmp_path, recorded):
+    target = tmp_path / "ws"
+    cfg = make_config(auto_mount=True, mirror=None)
+    assert mounts.ensure_host_workspace(str(target), cfg) is False
+    assert recorded == []
+
+
+def test_missing_in_mirror_raises(tmp_path, recorded):
+    mirror = tmp_path / "host"
+    mirror.mkdir()
+    target = tmp_path / "ws"
+    cfg = make_config(auto_mount=True, mirror=str(mirror))
+    with pytest.raises(WorkspaceValidationError, match="not found in the host"):
+        mounts.ensure_host_workspace(str(target), cfg)
+    assert recorded == []
+
+
+def test_absent_mirror_dir_raises(tmp_path, recorded):
+    target = tmp_path / "ws"
+    cfg = make_config(auto_mount=True, mirror=str(tmp_path / "nope"))
+    with pytest.raises(WorkspaceValidationError, match="mirror"):
+        mounts.ensure_host_workspace(str(target), cfg)
+
+
+def test_mount_inside_mirror_refused(tmp_path, recorded):
+    mirror = tmp_path / "host"
+    nested = mirror / "somewhere"
+    nested.mkdir(parents=True)
+    cfg = make_config(auto_mount=True, mirror=str(mirror))
+    with pytest.raises(WorkspaceValidationError, match="inside the host mirror"):
+        mounts.ensure_host_workspace(str(nested), cfg)
+
+
+def test_mount_failure_cleans_up_mountpoint(tmp_path, monkeypatch):
+    mirror = tmp_path / "host"
+    target = tmp_path / "ws"
+    (mirror / target.relative_to("/")).mkdir(parents=True)
+
+    def fail(cmd, **kwargs):
+        raise subprocess.CalledProcessError(32, cmd, stderr="mount: permission denied")
+
+    monkeypatch.setattr(mounts.subprocess, "run", fail)
+    cfg = make_config(auto_mount=True, mirror=str(mirror))
+    with pytest.raises(WorkspaceValidationError, match="permission denied"):
+        mounts.ensure_host_workspace(str(target), cfg)
+    # The empty mountpoint we created must not linger, or validation would
+    # accept an empty directory as the workspace.
+    assert not target.exists()
+
+
+def test_dangerous_root_still_rejected_by_validation(tmp_path):
+    # ensure_host_workspace itself does not police dangerous roots; the
+    # validate_workspace_dir backstop does, and it runs after the mount.
+    from claudio_backend.paths import validate_workspace_dir
+
+    with pytest.raises(WorkspaceValidationError, match="dangerous"):
+        validate_workspace_dir("/home", allowed_roots=[], must_exist=False)
