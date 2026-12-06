@@ -63,6 +63,17 @@ RETRYABLE_STATUSES = frozenset({403, 429})
 #: Environment variable consulted for the default ``max_attempts`` setting.
 MAX_ATTEMPTS_ENV_VAR = "CLAUDIO_GITHUB_MAX_ATTEMPTS"
 
+# --- per-workflow call budget configuration --------------------------------------
+
+#: Remote calls allowed per workflow before the budget is exhausted.
+DEFAULT_CALL_BUDGET = 1000
+#: Environment variable consulted for the default budget size.
+CALL_BUDGET_ENV_VAR = "CLAUDIO_GITHUB_CALL_BUDGET"
+#: Environment variable consulted for the current workflow identifier.
+WORKFLOW_ID_ENV_VAR = "CLAUDIO_WORKFLOW_ID"
+#: Workflow identifier used when none is configured.
+DEFAULT_WORKFLOW_ID = "default"
+
 Get = Callable[..., requests.Response]
 
 
@@ -116,6 +127,105 @@ def default_retry_policy(**overrides: Any) -> RetryPolicy:
     return RetryPolicy(**overrides)
 
 
+def resolve_workflow_id(workflow_id: Optional[str] = None) -> str:
+    """Return the effective workflow identifier.
+
+    Precedence: an explicit value, then ``CLAUDIO_WORKFLOW_ID`` in the
+    environment, then :data:`DEFAULT_WORKFLOW_ID`.
+    """
+    if workflow_id:
+        return str(workflow_id)
+    raw = os.environ.get(WORKFLOW_ID_ENV_VAR)
+    if raw and raw.strip():
+        return raw.strip()
+    return DEFAULT_WORKFLOW_ID
+
+
+def resolve_call_budget_limit(explicit: Optional[int] = None) -> int:
+    """Return the effective call-budget size (>= 0).
+
+    Precedence: an explicit value, then ``CLAUDIO_GITHUB_CALL_BUDGET`` in the
+    environment, then :data:`DEFAULT_CALL_BUDGET`. Non-integer or negative
+    values are ignored in favour of the default.
+    """
+    if explicit is not None:
+        try:
+            value = int(explicit)
+        except (TypeError, ValueError):
+            return DEFAULT_CALL_BUDGET
+        return value if value >= 0 else DEFAULT_CALL_BUDGET
+    raw = os.environ.get(CALL_BUDGET_ENV_VAR)
+    if raw:
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            return DEFAULT_CALL_BUDGET
+        if value >= 0:
+            return value
+    return DEFAULT_CALL_BUDGET
+
+
+@dataclass
+class CallBudget:
+    """Per-workflow allowance of remote calls issued by the client.
+
+    Every HTTP request issued through :func:`_request` consumes one unit
+    (retries included). When the budget is exhausted :meth:`consume` raises
+    :class:`GitHubCallBudgetExhaustedError` and no request is made.
+    Budgets are scoped by ``workflow_id``: two workflows never share units.
+    """
+
+    workflow_id: str = DEFAULT_WORKFLOW_ID
+    limit: int = DEFAULT_CALL_BUDGET
+    used: int = 0
+
+    @property
+    def remaining(self) -> int:
+        """Units still available (never negative)."""
+        return max(0, self.limit - self.used)
+
+    def consume(self, *, url: Optional[str] = None,
+                path: Optional[str] = None) -> None:
+        """Charge one remote call; raise when the budget is exhausted."""
+        if self.used >= self.limit:
+            raise GitHubCallBudgetExhaustedError(
+                f"call budget exhausted for workflow {self.workflow_id!r}: "
+                f"{self.used}/{self.limit} calls used ({url})",
+                workflow_id=self.workflow_id, limit=self.limit,
+                used=self.used, url=url, path=path)
+        self.used += 1
+
+
+_call_budgets: Dict[str, CallBudget] = {}
+
+
+def get_call_budget(workflow_id: Optional[str] = None, *,
+                    limit: Optional[int] = None) -> CallBudget:
+    """Return (creating on first use) the budget for one workflow.
+
+    The workflow is resolved by :func:`resolve_workflow_id`; the size by
+    :func:`resolve_call_budget_limit` on first creation. Repeat calls for
+    the same workflow return the same counter, so the budget accumulates
+    across every client of that workflow but stays isolated from other
+    workflows.
+    """
+    wid = resolve_workflow_id(workflow_id)
+    budget = _call_budgets.get(wid)
+    if budget is None:
+        budget = CallBudget(workflow_id=wid,
+                            limit=resolve_call_budget_limit(limit))
+        _call_budgets[wid] = budget
+    return budget
+
+
+def reset_call_budgets(workflow_id: Optional[str] = None) -> None:
+    """Drop one workflow's budget (or every budget when no id is given)."""
+    if workflow_id is None:
+        _call_budgets.clear()
+    else:
+        _call_budgets.pop(resolve_workflow_id(workflow_id), None)
+
+
 def resolve_token(token: Optional[str] = None) -> Optional[str]:
     """Return the API token to use, honouring the config/env mechanism.
 
@@ -161,6 +271,23 @@ class GitHubTimeoutError(GitHubAPIError):
 
 class GitHubConnectionError(GitHubAPIError):
     """Raised when the request fails before a response is received."""
+
+
+class GitHubCallBudgetExhaustedError(GitHubAPIError):
+    """Raised when a workflow's remote call budget is exhausted.
+
+    The rejected call never reaches the network: the client raises this
+    distinct signal *before* issuing the HTTP request.
+    """
+
+    def __init__(self, message: str, *, workflow_id: Optional[str] = None,
+                 limit: Optional[int] = None, used: Optional[int] = None,
+                 status_code: Optional[int] = None,
+                 url: Optional[str] = None, path: Optional[str] = None) -> None:
+        super().__init__(message, status_code=status_code, url=url, path=path)
+        self.workflow_id = workflow_id
+        self.limit = limit
+        self.used = used
 
 
 def _header(response: Any, name: str) -> Optional[str]:
@@ -273,17 +400,24 @@ def _finalize(response: Any, *, url: str, path: Optional[str]) -> requests.Respo
 def _request(get: Get, url: str, *, params: Optional[Dict[str, Any]] = None,
              timeout: float, headers: Optional[Dict[str, str]] = None,
              path: Optional[str] = None,
-             retry: Optional[RetryPolicy] = None) -> requests.Response:
+             retry: Optional[RetryPolicy] = None,
+             budget: Optional[CallBudget] = None) -> requests.Response:
     """Issue a request, retrying rate-limited (403/429) responses with backoff.
 
     Non-rate-limit errors (404, plain 403, 5xx, timeouts, connection errors)
     are raised on the first occurrence; only 429 and rate-limit 403 responses
     consume the retry budget, sleeping per :func:`_compute_delay` and capped
     by ``retry.max_attempts`` total tries.
+
+    When ``budget`` is given, every attempt issued charges it one unit; an
+    exhausted budget raises :class:`GitHubCallBudgetExhaustedError` before
+    the HTTP request is made.
     """
     policy = retry if retry is not None else default_retry_policy()
     attempt = 1
     while True:
+        if budget is not None:
+            budget.consume(url=url, path=path)
         try:
             response = get(url, params=params, timeout=timeout, headers=headers)
         except requests.exceptions.Timeout as exc:
@@ -312,7 +446,8 @@ def fetch_repo(owner: str, repo: str, *,
                timeout: float = DEFAULT_TIMEOUT,
                headers: Optional[Dict[str, str]] = None,
                get: Optional[Get] = None,
-               retry: Optional[RetryPolicy] = None) -> Dict[str, Any]:
+               retry: Optional[RetryPolicy] = None,
+               budget: Optional[CallBudget] = None) -> Dict[str, Any]:
     """Return the repository metadata object for ``owner``/``repo``.
 
     Calls ``GET {base_url}/repos/{owner}/{repo}`` and returns the parsed
@@ -320,7 +455,8 @@ def fetch_repo(owner: str, repo: str, *,
     """
     get = get or requests.get
     url = f"{base_url.rstrip('/')}/repos/{owner}/{repo}"
-    response = _request(get, url, timeout=timeout, headers=headers, retry=retry)
+    response = _request(get, url, timeout=timeout, headers=headers, retry=retry,
+                        budget=budget)
     payload = response.json()
     if not isinstance(payload, dict):
         raise GitHubAPIError(f"unexpected repository metadata for {url}", url=url)
@@ -332,7 +468,8 @@ def fetch_default_branch(owner: str, repo: str, *,
                          timeout: float = DEFAULT_TIMEOUT,
                          headers: Optional[Dict[str, str]] = None,
                          get: Optional[Get] = None,
-                         retry: Optional[RetryPolicy] = None) -> str:
+                         retry: Optional[RetryPolicy] = None,
+                         budget: Optional[CallBudget] = None) -> str:
     """Return the repository's ``default_branch``.
 
     Calls :func:`fetch_repo` (``GET {base_url}/repos/{owner}/{repo}``) and
@@ -342,7 +479,7 @@ def fetch_default_branch(owner: str, repo: str, *,
     """
     url = f"{base_url.rstrip('/')}/repos/{owner}/{repo}"
     payload = fetch_repo(owner, repo, base_url=base_url, timeout=timeout,
-                         headers=headers, get=get, retry=retry)
+                         headers=headers, get=get, retry=retry, budget=budget)
     branch = payload.get("default_branch")
     if not isinstance(branch, str) or not branch:
         raise GitHubAPIError(
@@ -404,7 +541,8 @@ def fetch_tree(owner: str, repo: str, ref: str, *,
                headers: Optional[Dict[str, str]] = None,
                get: Optional[Get] = None,
                cache: Optional[Any] = None,
-               retry: Optional[RetryPolicy] = None) -> List[Dict[str, Any]]:
+               retry: Optional[RetryPolicy] = None,
+               budget: Optional[CallBudget] = None) -> List[Dict[str, Any]]:
     """Return the recursive list of tree entries for ``ref``.
 
     Calls ``GET {base_url}/repos/{owner}/{repo}/git/trees/{ref}?recursive=1``
@@ -421,7 +559,7 @@ def fetch_tree(owner: str, repo: str, ref: str, *,
     get = get or requests.get
     url = f"{base_url.rstrip('/')}/repos/{owner}/{repo}/git/trees/{quote(ref, safe='')}"
     response = _request(get, url, params={"recursive": "1"}, timeout=timeout,
-                        headers=headers, path=ref, retry=retry)
+                        headers=headers, path=ref, retry=retry, budget=budget)
     payload = response.json()
     tree = payload.get("tree") if isinstance(payload, dict) else None
     if tree is None:
@@ -434,9 +572,10 @@ def fetch_contents(owner: str, repo: str, path: str, *,
                    base_url: str = DEFAULT_BASE_URL,
                    timeout: float = DEFAULT_TIMEOUT,
                    headers: Optional[Dict[str, str]] = None,
-                   get: Optional[Get] = None,
-                   cache: Optional[Any] = None,
-                   retry: Optional[RetryPolicy] = None) -> Dict[str, Any]:
+                    get: Optional[Get] = None,
+                    cache: Optional[Any] = None,
+                    retry: Optional[RetryPolicy] = None,
+                    budget: Optional[CallBudget] = None) -> Dict[str, Any]:
     """Fetch file metadata and decoded contents for ``path``.
 
     Calls ``GET {base_url}/repos/{owner}/{repo}/contents/{path}`` and returns
@@ -457,7 +596,7 @@ def fetch_contents(owner: str, repo: str, path: str, *,
     url = f"{base_url.rstrip('/')}/repos/{owner}/{repo}/contents/{quote(path, safe='/')}"
     params = {"ref": ref} if ref else None
     response = _request(get, url, params=params, timeout=timeout, headers=headers,
-                        path=path, retry=retry)
+                        path=path, retry=retry, budget=budget)
     payload = response.json()
     if not isinstance(payload, dict):
         raise GitHubAPIError(f"unexpected contents response for {url}", url=url)
@@ -471,7 +610,8 @@ def fetch_raw(owner: str, repo: str, path: str, *,
               headers: Optional[Dict[str, str]] = None,
               get: Optional[Get] = None,
               cache: Optional[Any] = None,
-              retry: Optional[RetryPolicy] = None) -> bytes:
+              retry: Optional[RetryPolicy] = None,
+              budget: Optional[CallBudget] = None) -> bytes:
     """Fetch raw file bytes from ``raw.githubusercontent.com``.
 
     Calls ``GET {raw_base_url}/{owner}/{repo}/{ref}/{path}`` and returns the
@@ -488,7 +628,7 @@ def fetch_raw(owner: str, repo: str, path: str, *,
     url = (f"{raw_base_url.rstrip('/')}/{owner}/{repo}/{quote(ref, safe='')}"
            f"/{quote(path, safe='/')}")
     response = _request(get, url, timeout=timeout, headers=headers, path=path,
-                        retry=retry)
+                        retry=retry, budget=budget)
     return response.content
 
 
@@ -508,6 +648,13 @@ class GitHubInspectionClient:
     bearer header. Tree listings are cached in memory per ``(owner, repo,
     ref)`` so repeated listings do not re-request the tree. Every non-200
     response raises a :class:`GitHubAPIError` carrying the status and path.
+
+    Every remote call (tree, contents, raw and the default-branch lookup,
+    retries included) charges a per-workflow :class:`CallBudget`: an
+    explicit ``budget``, else the shared budget of ``workflow_id``
+    (see :func:`get_call_budget`). When the budget is exhausted the client
+    raises :class:`GitHubCallBudgetExhaustedError` without issuing the
+    request; budgets of distinct workflows are independent.
     """
 
     def __init__(self, owner: str, repo: str, ref: Optional[str] = None, *,
@@ -516,7 +663,9 @@ class GitHubInspectionClient:
                  raw_base_url: str = DEFAULT_RAW_BASE_URL,
                  timeout: float = DEFAULT_TIMEOUT,
                  get: Optional[Get] = None,
-                 retry: Optional[RetryPolicy] = None) -> None:
+                 retry: Optional[RetryPolicy] = None,
+                 budget: Optional[CallBudget] = None,
+                 workflow_id: Optional[str] = None) -> None:
         self.owner = owner
         self.repo = repo
         self._ref = ref
@@ -526,6 +675,8 @@ class GitHubInspectionClient:
         self.timeout = timeout
         self.get: Get = get or requests.get
         self.retry = retry
+        self.call_budget = (budget if budget is not None
+                            else get_call_budget(workflow_id))
         self._tree_cache: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
         self._default_branch: Optional[str] = None
 
@@ -545,7 +696,7 @@ class GitHubInspectionClient:
             url = f"{self.base_url}/repos/{self.owner}/{self.repo}"
             response = _request(self.get, url, timeout=self.timeout,
                                 headers=self._headers(), path=self.repo,
-                                retry=self.retry)
+                                retry=self.retry, budget=self.call_budget)
             payload = response.json()
             branch = payload.get("default_branch") if isinstance(payload, dict) else None
             if not branch:
@@ -568,7 +719,7 @@ class GitHubInspectionClient:
                    f"/git/trees/{quote(resolved, safe='')}?recursive=1")
             response = _request(self.get, url, timeout=self.timeout,
                                 headers=self._headers(), path=resolved,
-                                retry=self.retry)
+                                retry=self.retry, budget=self.call_budget)
             payload = response.json()
             tree = payload.get("tree") if isinstance(payload, dict) else None
             if tree is None:
@@ -589,7 +740,7 @@ class GitHubInspectionClient:
         url = f"{self.base_url}/repos/{self.owner}/{self.repo}/contents/{quote(path, safe='/')}"
         response = _request(self.get, url, params={"ref": resolved},
                             timeout=self.timeout, headers=self._headers(), path=path,
-                            retry=self.retry)
+                            retry=self.retry, budget=self.call_budget)
         payload = response.json()
         if not isinstance(payload, dict):
             raise GitHubAPIError(f"unexpected contents response for {url}",
@@ -614,5 +765,6 @@ class GitHubInspectionClient:
         url = (f"{self.raw_base_url}/{self.owner}/{self.repo}"
                f"/{quote(resolved, safe='')}/{quote(path, safe='/')}")
         response = _request(self.get, url, timeout=self.timeout,
-                            headers=self._headers(), path=path, retry=self.retry)
+                            headers=self._headers(), path=path, retry=self.retry,
+                            budget=self.call_budget)
         return response.content.decode("utf-8", errors="replace")
