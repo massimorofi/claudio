@@ -31,6 +31,11 @@ from __future__ import annotations
 import base64
 import json
 import os
+import random
+import time
+from dataclasses import dataclass, field
+from datetime import timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
@@ -43,7 +48,72 @@ DEFAULT_TIMEOUT = 30.0
 #: Environment variables consulted (in order) when no explicit token is given.
 TOKEN_ENV_VARS = ("GITHUB_TOKEN", "GH_TOKEN")
 
+# --- retry / backoff configuration ---------------------------------------------
+
+#: Total attempts (first try included) before giving up on a rate-limited call.
+DEFAULT_MAX_ATTEMPTS = 4
+#: Base of the exponential backoff, in seconds.
+DEFAULT_BACKOFF_BASE = 1.0
+#: Upper bound on the computed backoff, in seconds.
+DEFAULT_BACKOFF_MAX = 60.0
+#: Fraction of the exponential delay added as random jitter (0.0 - 1.0).
+DEFAULT_JITTER_RATIO = 0.25
+#: HTTP statuses that may be retried (403 only when it signals rate limiting).
+RETRYABLE_STATUSES = frozenset({403, 429})
+#: Environment variable consulted for the default ``max_attempts`` setting.
+MAX_ATTEMPTS_ENV_VAR = "CLAUDIO_GITHUB_MAX_ATTEMPTS"
+
 Get = Callable[..., requests.Response]
+
+
+@dataclass(frozen=True)
+class RetryPolicy:
+    """How :func:`_request` retries rate-limited (403/429) responses.
+
+    ``max_attempts`` caps the total number of tries (first request included).
+    Between tries the client sleeps for an exponential backoff with jitter,
+    unless the response carries a ``Retry-After`` or ``X-RateLimit-Reset``
+    hint, which is honoured verbatim. ``sleep``/``rng``/``now`` are injectable
+    so tests can drive timing deterministically without real waiting.
+    """
+
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS
+    base_delay: float = DEFAULT_BACKOFF_BASE
+    max_delay: float = DEFAULT_BACKOFF_MAX
+    jitter_ratio: float = DEFAULT_JITTER_RATIO
+    sleep: Callable[[float], None] = field(default=time.sleep)
+    rng: Callable[[], float] = field(default=random.random)
+    now: Callable[[], float] = field(default=time.time)
+
+
+def resolve_max_attempts(explicit: Optional[int] = None) -> int:
+    """Return the effective ``max_attempts`` (>= 1).
+
+    Precedence: an explicit value, then ``CLAUDIO_GITHUB_MAX_ATTEMPTS`` in the
+    environment, then :data:`DEFAULT_MAX_ATTEMPTS`. Non-integer or ``< 1``
+    environment values are ignored in favour of the default.
+    """
+    if explicit is not None:
+        try:
+            value = int(explicit)
+        except (TypeError, ValueError):
+            value = DEFAULT_MAX_ATTEMPTS
+        return value if value >= 1 else DEFAULT_MAX_ATTEMPTS
+    raw = os.environ.get(MAX_ATTEMPTS_ENV_VAR)
+    if raw:
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            return DEFAULT_MAX_ATTEMPTS
+        if value >= 1:
+            return value
+    return DEFAULT_MAX_ATTEMPTS
+
+
+def default_retry_policy(**overrides: Any) -> RetryPolicy:
+    """Build a :class:`RetryPolicy` whose ``max_attempts`` honours the env."""
+    overrides.setdefault("max_attempts", resolve_max_attempts())
+    return RetryPolicy(**overrides)
 
 
 def resolve_token(token: Optional[str] = None) -> Optional[str]:
@@ -81,6 +151,10 @@ class GitHubNotFoundError(GitHubHTTPError):
     """Raised when the server answers with 404 Not Found."""
 
 
+class GitHubRateLimitError(GitHubHTTPError):
+    """Raised when a rate-limited (403/429) response outlives the retry budget."""
+
+
 class GitHubTimeoutError(GitHubAPIError):
     """Raised when a request exceeds the configured timeout."""
 
@@ -89,22 +163,141 @@ class GitHubConnectionError(GitHubAPIError):
     """Raised when the request fails before a response is received."""
 
 
-def _request(get: Get, url: str, *, params: Optional[Dict[str, Any]] = None,
-             timeout: float, headers: Optional[Dict[str, str]] = None,
-             path: Optional[str] = None) -> requests.Response:
+def _header(response: Any, name: str) -> Optional[str]:
+    """Case-insensitive header lookup that tolerates responses without headers."""
+    headers = getattr(response, "headers", None)
+    if not headers:
+        return None
+    getter = getattr(headers, "get", None)
+    if getter is not None:
+        value = getter(name)
+        if value is not None:
+            return value
     try:
-        response = get(url, params=params, timeout=timeout, headers=headers)
-    except requests.exceptions.Timeout as exc:
-        raise GitHubTimeoutError(f"request timed out after {timeout}s: {url}", url=url, path=path) from exc
-    except requests.exceptions.RequestException as exc:
-        raise GitHubConnectionError(f"request failed: {url}: {exc}", url=url, path=path) from exc
+        items = headers.items()
+    except AttributeError:
+        return None
+    target = name.lower()
+    for key, value in items:
+        if str(key).lower() == target:
+            return value
+    return None
 
+
+def _is_rate_limited(status: Optional[int], response: Any) -> bool:
+    """True when the response signals primary/secondary rate limiting.
+
+    A 429 is always rate limiting. A 403 counts only when it carries a
+    ``Retry-After`` hint or an exhausted ``X-RateLimit-Remaining`` quota;
+    a plain forbidden 403 (no such headers) is not rate limiting.
+    """
+    if status == 429:
+        return True
+    if status == 403:
+        if _header(response, "Retry-After") is not None:
+            return True
+        remaining = _header(response, "X-RateLimit-Remaining")
+        if remaining is not None and str(remaining).strip() == "0":
+            return True
+    return False
+
+
+def _is_retryable(status: Optional[int], response: Any) -> bool:
+    """Whether a response status should trigger a retry."""
+    return status in RETRYABLE_STATUSES and _is_rate_limited(status, response)
+
+
+def _parse_retry_after(response: Any, now: float) -> Optional[float]:
+    """Seconds to wait per a ``Retry-After`` header (delta-seconds or HTTP-date)."""
+    raw = _header(response, "Retry-After")
+    if raw is None:
+        return None
+    raw = str(raw).strip()
+    if not raw:
+        return None
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(raw)
+    except (TypeError, ValueError):
+        return None
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return max(0.0, dt.timestamp() - now)
+
+
+def _parse_ratelimit_reset(response: Any, now: float) -> Optional[float]:
+    """Seconds to wait per an ``X-RateLimit-Reset`` epoch header."""
+    raw = _header(response, "X-RateLimit-Reset")
+    if raw is None:
+        return None
+    try:
+        reset = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    return max(0.0, reset - now)
+
+
+def _compute_delay(response: Any, attempt: int, policy: RetryPolicy) -> float:
+    """Delay before the next try: server hint first, else exponential + jitter."""
+    now = policy.now()
+    retry_after = _parse_retry_after(response, now)
+    if retry_after is not None:
+        return retry_after
+    reset = _parse_ratelimit_reset(response, now)
+    if reset is not None:
+        return reset
+    exponential = min(policy.max_delay, policy.base_delay * (2 ** (attempt - 1)))
+    jitter = policy.rng() * policy.jitter_ratio * exponential
+    return exponential + jitter
+
+
+def _finalize(response: Any, *, url: str, path: Optional[str]) -> requests.Response:
+    """Map a terminal response to the module's typed error, or return it."""
     status = getattr(response, "status_code", None)
     if status == 404:
         raise GitHubNotFoundError(f"not found: {url}", status_code=status, url=url, path=path)
     if status is None or not 200 <= status < 300:
+        if _is_rate_limited(status, response):
+            raise GitHubRateLimitError(
+                f"HTTP {status} rate limited for {url}",
+                status_code=status, url=url, path=path)
         raise GitHubHTTPError(f"HTTP {status} for {url}", status_code=status, url=url, path=path)
     return response
+
+
+def _request(get: Get, url: str, *, params: Optional[Dict[str, Any]] = None,
+             timeout: float, headers: Optional[Dict[str, str]] = None,
+             path: Optional[str] = None,
+             retry: Optional[RetryPolicy] = None) -> requests.Response:
+    """Issue a request, retrying rate-limited (403/429) responses with backoff.
+
+    Non-rate-limit errors (404, plain 403, 5xx, timeouts, connection errors)
+    are raised on the first occurrence; only 429 and rate-limit 403 responses
+    consume the retry budget, sleeping per :func:`_compute_delay` and capped
+    by ``retry.max_attempts`` total tries.
+    """
+    policy = retry if retry is not None else default_retry_policy()
+    attempt = 1
+    while True:
+        try:
+            response = get(url, params=params, timeout=timeout, headers=headers)
+        except requests.exceptions.Timeout as exc:
+            raise GitHubTimeoutError(f"request timed out after {timeout}s: {url}", url=url, path=path) from exc
+        except requests.exceptions.RequestException as exc:
+            raise GitHubConnectionError(f"request failed: {url}: {exc}", url=url, path=path) from exc
+
+        status = getattr(response, "status_code", None)
+        if _is_retryable(status, response) and attempt < policy.max_attempts:
+            policy.sleep(_compute_delay(response, attempt, policy))
+            attempt += 1
+            continue
+
+        return _finalize(response, url=url, path=path)
 
 
 def _cache_matches(cache: Any, owner: str, repo: str, ref: Optional[str]) -> bool:
@@ -118,7 +311,8 @@ def fetch_repo(owner: str, repo: str, *,
                base_url: str = DEFAULT_BASE_URL,
                timeout: float = DEFAULT_TIMEOUT,
                headers: Optional[Dict[str, str]] = None,
-               get: Optional[Get] = None) -> Dict[str, Any]:
+               get: Optional[Get] = None,
+               retry: Optional[RetryPolicy] = None) -> Dict[str, Any]:
     """Return the repository metadata object for ``owner``/``repo``.
 
     Calls ``GET {base_url}/repos/{owner}/{repo}`` and returns the parsed
@@ -126,7 +320,7 @@ def fetch_repo(owner: str, repo: str, *,
     """
     get = get or requests.get
     url = f"{base_url.rstrip('/')}/repos/{owner}/{repo}"
-    response = _request(get, url, timeout=timeout, headers=headers)
+    response = _request(get, url, timeout=timeout, headers=headers, retry=retry)
     payload = response.json()
     if not isinstance(payload, dict):
         raise GitHubAPIError(f"unexpected repository metadata for {url}", url=url)
@@ -137,7 +331,8 @@ def fetch_default_branch(owner: str, repo: str, *,
                          base_url: str = DEFAULT_BASE_URL,
                          timeout: float = DEFAULT_TIMEOUT,
                          headers: Optional[Dict[str, str]] = None,
-                         get: Optional[Get] = None) -> str:
+                         get: Optional[Get] = None,
+                         retry: Optional[RetryPolicy] = None) -> str:
     """Return the repository's ``default_branch``.
 
     Calls :func:`fetch_repo` (``GET {base_url}/repos/{owner}/{repo}``) and
@@ -147,7 +342,7 @@ def fetch_default_branch(owner: str, repo: str, *,
     """
     url = f"{base_url.rstrip('/')}/repos/{owner}/{repo}"
     payload = fetch_repo(owner, repo, base_url=base_url, timeout=timeout,
-                         headers=headers, get=get)
+                         headers=headers, get=get, retry=retry)
     branch = payload.get("default_branch")
     if not isinstance(branch, str) or not branch:
         raise GitHubAPIError(
@@ -208,7 +403,8 @@ def fetch_tree(owner: str, repo: str, ref: str, *,
                timeout: float = DEFAULT_TIMEOUT,
                headers: Optional[Dict[str, str]] = None,
                get: Optional[Get] = None,
-               cache: Optional[Any] = None) -> List[Dict[str, Any]]:
+               cache: Optional[Any] = None,
+               retry: Optional[RetryPolicy] = None) -> List[Dict[str, Any]]:
     """Return the recursive list of tree entries for ``ref``.
 
     Calls ``GET {base_url}/repos/{owner}/{repo}/git/trees/{ref}?recursive=1``
@@ -225,7 +421,7 @@ def fetch_tree(owner: str, repo: str, ref: str, *,
     get = get or requests.get
     url = f"{base_url.rstrip('/')}/repos/{owner}/{repo}/git/trees/{quote(ref, safe='')}"
     response = _request(get, url, params={"recursive": "1"}, timeout=timeout,
-                        headers=headers, path=ref)
+                        headers=headers, path=ref, retry=retry)
     payload = response.json()
     tree = payload.get("tree") if isinstance(payload, dict) else None
     if tree is None:
@@ -239,7 +435,8 @@ def fetch_contents(owner: str, repo: str, path: str, *,
                    timeout: float = DEFAULT_TIMEOUT,
                    headers: Optional[Dict[str, str]] = None,
                    get: Optional[Get] = None,
-                   cache: Optional[Any] = None) -> Dict[str, Any]:
+                   cache: Optional[Any] = None,
+                   retry: Optional[RetryPolicy] = None) -> Dict[str, Any]:
     """Fetch file metadata and decoded contents for ``path``.
 
     Calls ``GET {base_url}/repos/{owner}/{repo}/contents/{path}`` and returns
@@ -259,7 +456,8 @@ def fetch_contents(owner: str, repo: str, path: str, *,
     get = get or requests.get
     url = f"{base_url.rstrip('/')}/repos/{owner}/{repo}/contents/{quote(path, safe='/')}"
     params = {"ref": ref} if ref else None
-    response = _request(get, url, params=params, timeout=timeout, headers=headers, path=path)
+    response = _request(get, url, params=params, timeout=timeout, headers=headers,
+                        path=path, retry=retry)
     payload = response.json()
     if not isinstance(payload, dict):
         raise GitHubAPIError(f"unexpected contents response for {url}", url=url)
@@ -272,7 +470,8 @@ def fetch_raw(owner: str, repo: str, path: str, *,
               timeout: float = DEFAULT_TIMEOUT,
               headers: Optional[Dict[str, str]] = None,
               get: Optional[Get] = None,
-              cache: Optional[Any] = None) -> bytes:
+              cache: Optional[Any] = None,
+              retry: Optional[RetryPolicy] = None) -> bytes:
     """Fetch raw file bytes from ``raw.githubusercontent.com``.
 
     Calls ``GET {raw_base_url}/{owner}/{repo}/{ref}/{path}`` and returns the
@@ -288,7 +487,8 @@ def fetch_raw(owner: str, repo: str, path: str, *,
     get = get or requests.get
     url = (f"{raw_base_url.rstrip('/')}/{owner}/{repo}/{quote(ref, safe='')}"
            f"/{quote(path, safe='/')}")
-    response = _request(get, url, timeout=timeout, headers=headers, path=path)
+    response = _request(get, url, timeout=timeout, headers=headers, path=path,
+                        retry=retry)
     return response.content
 
 
@@ -315,7 +515,8 @@ class GitHubInspectionClient:
                  base_url: str = DEFAULT_BASE_URL,
                  raw_base_url: str = DEFAULT_RAW_BASE_URL,
                  timeout: float = DEFAULT_TIMEOUT,
-                 get: Optional[Get] = None) -> None:
+                 get: Optional[Get] = None,
+                 retry: Optional[RetryPolicy] = None) -> None:
         self.owner = owner
         self.repo = repo
         self._ref = ref
@@ -324,6 +525,7 @@ class GitHubInspectionClient:
         self.raw_base_url = raw_base_url.rstrip("/")
         self.timeout = timeout
         self.get: Get = get or requests.get
+        self.retry = retry
         self._tree_cache: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = {}
         self._default_branch: Optional[str] = None
 
@@ -342,7 +544,8 @@ class GitHubInspectionClient:
         if self._default_branch is None:
             url = f"{self.base_url}/repos/{self.owner}/{self.repo}"
             response = _request(self.get, url, timeout=self.timeout,
-                                headers=self._headers(), path=self.repo)
+                                headers=self._headers(), path=self.repo,
+                                retry=self.retry)
             payload = response.json()
             branch = payload.get("default_branch") if isinstance(payload, dict) else None
             if not branch:
@@ -364,7 +567,8 @@ class GitHubInspectionClient:
             url = (f"{self.base_url}/repos/{self.owner}/{self.repo}"
                    f"/git/trees/{quote(resolved, safe='')}?recursive=1")
             response = _request(self.get, url, timeout=self.timeout,
-                                headers=self._headers(), path=resolved)
+                                headers=self._headers(), path=resolved,
+                                retry=self.retry)
             payload = response.json()
             tree = payload.get("tree") if isinstance(payload, dict) else None
             if tree is None:
@@ -384,7 +588,8 @@ class GitHubInspectionClient:
         resolved = self._resolve_ref(ref)
         url = f"{self.base_url}/repos/{self.owner}/{self.repo}/contents/{quote(path, safe='/')}"
         response = _request(self.get, url, params={"ref": resolved},
-                            timeout=self.timeout, headers=self._headers(), path=path)
+                            timeout=self.timeout, headers=self._headers(), path=path,
+                            retry=self.retry)
         payload = response.json()
         if not isinstance(payload, dict):
             raise GitHubAPIError(f"unexpected contents response for {url}",
@@ -409,5 +614,5 @@ class GitHubInspectionClient:
         url = (f"{self.raw_base_url}/{self.owner}/{self.repo}"
                f"/{quote(resolved, safe='')}/{quote(path, safe='/')}")
         response = _request(self.get, url, timeout=self.timeout,
-                            headers=self._headers(), path=path)
+                            headers=self._headers(), path=path, retry=self.retry)
         return response.content.decode("utf-8", errors="replace")
