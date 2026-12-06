@@ -8,6 +8,26 @@ import httpx
 from ..context import ToolContext
 
 
+def _enforce_output_ceiling(text: str, limit: int) -> str:
+    """Clip ``text`` to the per-command output ceiling and append a hint line.
+
+    Output at or below ``limit`` is returned unchanged. Above the ceiling the
+    text is truncated to ``limit`` and a note makes the transcript budget
+    constraint explicit, advising to redirect output to a file and print a
+    summary instead.
+    """
+    if len(text) <= limit:
+        return text
+    omitted = len(text) - limit
+    note = (
+        f"\n[output truncated at the {limit}-character per-command ceiling: "
+        f"{omitted} chars omitted. The transcript budget only allows {limit} "
+        "chars of command output per call; redirect output to a file "
+        "(e.g. `command > out.txt 2>&1`) and print a summary instead.]"
+    )
+    return text[:limit] + note
+
+
 async def _run_host_command(
     ctx: ToolContext,
     command: str,
@@ -65,10 +85,7 @@ async def _run_host_command(
                 "ok": False,
                 "error": "Host command runner returned invalid output.",
             }
-        if len(value) > max_chars:
-            result[key] = value[:max_chars] + (
-                f"\n[clipped: {len(value) - max_chars} chars omitted]"
-            )
+        result[key] = _enforce_output_ceiling(value, max_chars)
     return result
 
 
@@ -108,10 +125,8 @@ async def run_command(
     out = stdout.decode(errors="replace") if stdout else ""
     err = stderr.decode(errors="replace") if stderr else ""
     max_chars = ctx.max_output_chars
-    if len(out) > max_chars:
-        out = out[:max_chars] + f"\n[clipped: {len(out) - max_chars} chars omitted]"
-    if len(err) > max_chars:
-        err = err[:max_chars] + f"\n[clipped: {len(err) - max_chars} chars omitted]"
+    out = _enforce_output_ceiling(out, max_chars)
+    err = _enforce_output_ceiling(err, max_chars)
     return {
         "ok": proc.returncode == 0,
         "exit_code": proc.returncode,
