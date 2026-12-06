@@ -81,17 +81,18 @@ def clean_token_env(monkeypatch):
 
 
 def test_list_tree_builds_recursive_url():
+    branch = "main"
     transport = FakeTransport([
-        ("/git/trees/main?recursive=1",
+        (f"/git/trees/{branch}?recursive=1",
          FakeResponse(200, json_data={"sha": "d" * 40, "tree": TREE_ENTRIES})),
     ])
-    client = make_client(get=transport)
+    client = make_client(ref=branch, get=transport)
 
     tree = client.list_tree()
 
     assert tree == TREE_ENTRIES
     assert transport.calls == [{
-        "url": f"{BASE}/repos/octo/demo/git/trees/main?recursive=1",
+        "url": f"{BASE}/repos/octo/demo/git/trees/{branch}?recursive=1",
         "params": None,
         "timeout": gh.DEFAULT_TIMEOUT,
         "headers": None,
@@ -251,14 +252,17 @@ def test_ref_defaults_to_repository_default_branch():
 
 
 def test_explicit_ref_skips_default_branch_request():
+    branch = "main"
     transport = FakeTransport([
         ("/git/trees/", FakeResponse(200, json_data={"tree": TREE_ENTRIES})),
     ])
-    client = make_client(ref="main", get=transport)
+    client = make_client(ref=branch, get=transport)
 
     client.list_tree()
 
-    assert transport.urls() == [f"{BASE}/repos/octo/demo/git/trees/main?recursive=1"]
+    assert transport.urls() == [
+        f"{BASE}/repos/octo/demo/git/trees/{branch}?recursive=1"
+    ]
 
 
 # --- token via config/env mechanism -----------------------------------------------

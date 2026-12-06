@@ -42,6 +42,9 @@ from claudio import snapshot_cache as sc  # noqa: E402
 BASE = "https://api.test.example"
 RAW_BASE = "https://raw.test.example"
 
+# Ref the snapshot cache is bound to in this module.
+REF = "main"
+
 
 class FakeResponse:
     def __init__(self, status_code=200, json_data=None, content=b"", headers=None):
@@ -82,13 +85,13 @@ class FakeClock:
 
 
 def make_cache(tmp_path, fake, *, clock=None, ttl=60.0):
-    return sc.SnapshotCache(tmp_path, "octo", "repo", "main", ttl=ttl, get=fake,
+    return sc.SnapshotCache(tmp_path, "octo", "repo", REF, ttl=ttl, get=fake,
                             base_url=BASE, raw_base_url=RAW_BASE,
                             clock=clock if clock is not None else FakeClock())
 
 
 def snapshot(tmp_path):
-    return tmp_path / "octo__repo@main"
+    return tmp_path / f"octo__repo@{REF}"
 
 
 # -- acceptance criteria -------------------------------------------------------
@@ -103,7 +106,7 @@ def test_cache_miss_fetches_once_and_writes_file(tmp_path):
 
     assert data == b"hello world\n"
     assert len(fake.calls) == 1
-    assert fake.calls[0]["url"] == f"{RAW_BASE}/octo/repo/main/dir/file.txt"
+    assert fake.calls[0]["url"] == f"{RAW_BASE}/octo/repo/{REF}/dir/file.txt"
     materialized = snapshot(tmp_path) / "dir" / "file.txt"
     assert materialized.is_file()
     assert materialized.read_bytes() == b"hello world\n"
@@ -175,7 +178,7 @@ def test_tree_miss_then_fresh_hit(tmp_path):
 
     assert cache.get_tree() == entries
     assert len(fake.calls) == 1
-    assert fake.calls[0]["url"] == f"{BASE}/repos/octo/repo/git/trees/main"
+    assert fake.calls[0]["url"] == f"{BASE}/repos/octo/repo/git/trees/{REF}"
 
     doc = snapshot(tmp_path) / "_tree.json"
     assert json.loads(doc.read_text(encoding="utf-8")) == entries
