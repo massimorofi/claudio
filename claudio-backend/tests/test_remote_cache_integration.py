@@ -41,9 +41,12 @@ from claudio import snapshot_cache as sc  # noqa: E402
 BASE = "https://api.test.example"
 RAW_BASE = "https://raw.test.example"
 
-TREE_URL = f"{BASE}/repos/octo/repo/git/trees/main"
+# Ref the cache and the client calls are bound to in this module.
+REF = "main"
+
+TREE_URL = f"{BASE}/repos/octo/repo/git/trees/{REF}"
 CONTENTS_URL = f"{BASE}/repos/octo/repo/contents/dir/file.txt"
-RAW_URL = f"{RAW_BASE}/octo/repo/main/dir/file.txt"
+RAW_URL = f"{RAW_BASE}/octo/repo/{REF}/dir/file.txt"
 
 TREE_ENTRIES = [
     {"path": "README.md", "mode": "100644", "type": "blob", "sha": "a" * 40},
@@ -109,16 +112,16 @@ class FakeClock:
 
 
 def make_cache(tmp_path, fake, **kwargs):
-    return sc.SnapshotCache(tmp_path, "octo", "repo", "main", ttl=60.0, get=fake,
+    return sc.SnapshotCache(tmp_path, "octo", "repo", REF, ttl=60.0, get=fake,
                             base_url=BASE, raw_base_url=RAW_BASE, **kwargs)
 
 
 def call_all_endpoints(fake, cache):
     """One tree + one contents + one raw call, all routed through ``cache``."""
-    tree = gh.fetch_tree("octo", "repo", "main", base_url=BASE, get=fake, cache=cache)
-    contents = gh.fetch_contents("octo", "repo", "dir/file.txt", ref="main",
+    tree = gh.fetch_tree("octo", "repo", REF, base_url=BASE, get=fake, cache=cache)
+    contents = gh.fetch_contents("octo", "repo", "dir/file.txt", ref=REF,
                                  base_url=BASE, get=fake, cache=cache)
-    raw = gh.fetch_raw("octo", "repo", "dir/file.txt", ref="main",
+    raw = gh.fetch_raw("octo", "repo", "dir/file.txt", ref=REF,
                        raw_base_url=RAW_BASE, get=fake, cache=cache)
     return tree, contents, raw
 
@@ -196,7 +199,7 @@ def test_broken_cache_object_degrades_to_direct_calls():
     """A cache-like object whose lookups raise never breaks inspection."""
 
     class BrokenCache:
-        owner, repo, ref = "octo", "repo", "main"
+        owner, repo, ref = "octo", "repo", REF
 
         def get_tree(self):
             raise RuntimeError("cache offline")
@@ -218,4 +221,4 @@ def test_cache_bound_to_other_ref_is_not_used(tmp_path):
 
     assert_results(*call_all_endpoints(fake, other))
     assert fake.counts == Counter({TREE_URL: 1, CONTENTS_URL: 1, RAW_URL: 1})
-    assert not (tmp_path / "octo__repo@main").exists()
+    assert not (tmp_path / f"octo__repo@{REF}").exists()

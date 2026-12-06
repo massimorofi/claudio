@@ -30,6 +30,9 @@ RAW_BASE = "https://raw.test.example"
 
 ORIGIN_URL = "https://github.com/octo/demo.git"
 
+# Ref resolved from the workspace identity (no branch in the origin URL).
+BRANCH = "main"
+
 TREE_ENTRIES = [
     {"path": "README.md", "mode": "100644", "type": "blob", "sha": "a" * 40, "size": 9},
     {"path": "src", "mode": "040000", "type": "tree", "sha": "b" * 40},
@@ -56,13 +59,13 @@ class FakeTransport:
 
     def __init__(self):
         self.routes = [
-            ("/git/trees/main?recursive=1",
+            (f"/git/trees/{BRANCH}?recursive=1",
              FakeResponse(200, json_data={"sha": "d" * 40, "tree": TREE_ENTRIES})),
             ("/contents/",
              FakeResponse(200, json_data={
                  "name": "README.md", "path": "README.md",
                  "type": "file", "size": 9})),
-            (f"{RAW_BASE}/octo/demo/main/",
+            (f"{RAW_BASE}/octo/demo/{BRANCH}/",
              FakeResponse(200, content=RAW_APP.encode("utf-8"))),
         ]
         self.calls = []
@@ -139,7 +142,8 @@ def test_empty_workspace_directory_listing_returns_remote_tree_entries(
         ("README.md", "file"),
         ("src", "dir"),
     ]
-    assert any("/git/trees/main?recursive=1" in url for url in transport.urls())
+    assert any(f"/git/trees/{BRANCH}?recursive=1" in url
+               for url in transport.urls())
 
 
 def test_empty_workspace_nested_listing_from_remote_tree(tmp_path, transport):
@@ -163,7 +167,7 @@ def test_empty_workspace_file_read_returns_remote_raw_content(tmp_path, transpor
         "content": RAW_APP,
         "size": len(RAW_APP.encode("utf-8")),
     }
-    assert any(url.startswith(f"{RAW_BASE}/octo/demo/main/src/app.py")
+    assert any(url.startswith(f"{RAW_BASE}/octo/demo/{BRANCH}/src/app.py")
                for url in transport.urls())
 
 
