@@ -25,6 +25,7 @@ backstop in :mod:`claudio_backend.paths` still applies.
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 from pathlib import Path
 
@@ -35,37 +36,33 @@ from .paths import WorkspaceValidationError
 log = logging.getLogger(__name__)
 
 
-def _is_mounted(target: Path) -> bool:
-    """True if ``target`` is itself a mountpoint (per /proc/mounts)."""
-    needle = str(target)
-    try:
-        with open("/proc/mounts", encoding="utf-8") as fh:
-            for line in fh:
-                parts = line.split()
-                if len(parts) >= 2 and parts[1] == needle:
-                    return True
-    except OSError:
-        pass
-    return False
+# Bounded symlink chase per path component (loop protection).
+_MAX_SYMLINK_HOPS = 40
 
 
-def _served_from_mirror(p: Path, agent) -> bool:
-    """True if ``p`` is a bind mount whose source lives under the mirror."""
-    if not _is_mounted(p):
-        return False
-    mirror_raw = str(getattr(agent, "workspace_host_mirror", "") or "").strip()
-    if not mirror_raw:
-        return False
-    try:
-        with open("/proc/mounts", encoding="utf-8") as fh:
-            needle = str(p)
-            for line in fh:
-                parts = line.split()
-                if len(parts) >= 2 and parts[1] == needle:
-                    return parts[0].startswith(mirror_raw)
-    except OSError:
-        pass
-    return False
+def _mirror_resolve(mirror: Path, p: Path) -> Path:
+    """Resolve ``p`` inside ``mirror``, following symlinks within the mirror.
+
+    Absolute symlink targets are re-anchored under the mirror (the host's
+    ``/x`` is the container's ``/host/x``), so a symlinked directory anywhere
+    along the path resolves to the real host location instead of escaping
+    the mirror.
+    """
+    cur = mirror
+    for part in p.parts[1:]:  # skip the leading "/"
+        cur = cur / part
+        for _ in range(_MAX_SYMLINK_HOPS):
+            try:
+                tgt = os.readlink(cur)
+            except OSError:
+                break
+            t = Path(tgt)
+            if t.is_absolute():
+                cur = mirror / t.relative_to("/")
+            else:
+                cur = cur.parent / t
+            cur = Path(os.path.normpath(cur))
+    return cur
 
 
 def _cleanup_mountpoint(p: Path) -> None:
@@ -97,9 +94,10 @@ def ensure_host_workspace(raw: str, config: AppConfig) -> bool:
     if not p.is_absolute():
         return False
     if p.exists():
-        # Either a real in-container directory or already mounted from a
-        # previous session in this container's lifetime.
-        return _served_from_mirror(p, agent)
+        # A mountpoint here was placed by us (previous session) or by the
+        # operator (compose volume); a plain directory is the normal
+        # in-container case and stays subject to the allowlist.
+        return os.path.ismount(p)
 
     mirror_raw = str(getattr(agent, "workspace_host_mirror", "") or "").strip()
     if not mirror_raw:
@@ -117,13 +115,14 @@ def ensure_host_workspace(raw: str, config: AppConfig) -> bool:
     # use).
     try:
         p.relative_to(mirror)
+    except ValueError:
+        pass
+    else:
         raise WorkspaceValidationError(
             f"refusing to auto-mount {p}: it is inside the host mirror {mirror}"
         )
-    except ValueError:
-        pass
 
-    src = mirror / p.relative_to("/")
+    src = _mirror_resolve(mirror, p)
     if not src.is_dir():
         raise WorkspaceValidationError(
             f"workspace path does not exist: {p} (not found in the host "
@@ -132,36 +131,37 @@ def ensure_host_workspace(raw: str, config: AppConfig) -> bool:
 
     try:
         p.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        raise WorkspaceValidationError(
-            f"cannot create mountpoint for {p}: {exc}"
-        ) from exc
+    except OSError:
+        pass  # root-owned parents (e.g. /home); `mount --mkdir` covers it
 
-    if not _is_mounted(p):
-        try:
-            subprocess.run(
-                ["sudo", "-n", "mount", "--bind", str(src), str(p)],
-                check=True,
-                capture_output=True,
-                text=True,
-                timeout=30,
+    if not os.path.ismount(p):
+        # ``--mkdir`` lets the privileged helper create the mountpoint too;
+        # the plain bind is the fallback for util-linux without it (after
+        # our own mkdir above succeeded).
+        last_err = ""
+        for cmd in (
+            ["sudo", "-n", "mount", "--mkdir", "--bind", str(src), str(p)],
+            ["sudo", "-n", "mount", "--bind", str(src), str(p)],
+        ):
+            try:
+                subprocess.run(
+                    cmd, check=True, capture_output=True, text=True, timeout=30
+                )
+                last_err = ""
+                break
+            except subprocess.CalledProcessError as exc:
+                last_err = (exc.stderr or str(exc)).strip() or str(exc)
+            except FileNotFoundError:
+                last_err = "sudo/mount not available in this image"
+                break
+            except subprocess.TimeoutExpired:
+                last_err = "timed out"
+                break
+        if last_err:
+            _cleanup_mountpoint(p)
+            raise WorkspaceValidationError(
+                f"auto-mount of {p} failed: {last_err}"
             )
-        except FileNotFoundError as exc:
-            _cleanup_mountpoint(p)
-            raise WorkspaceValidationError(
-                f"auto-mount of {p} failed: sudo/mount not available in this image"
-            ) from exc
-        except subprocess.CalledProcessError as exc:
-            _cleanup_mountpoint(p)
-            detail = (exc.stderr or str(exc)).strip()
-            raise WorkspaceValidationError(
-                f"auto-mount of {p} failed: {detail}"
-            ) from exc
-        except subprocess.TimeoutExpired as exc:
-            _cleanup_mountpoint(p)
-            raise WorkspaceValidationError(
-                f"auto-mount of {p} timed out"
-            ) from exc
         log.info("auto-mounted workspace %s from %s", p, src)
     return True
 

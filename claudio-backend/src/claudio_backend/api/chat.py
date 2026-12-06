@@ -44,7 +44,10 @@ async def _bind_workspace(
             # disabled or the path exists). Mounted paths skip the static
             # allowlist; the dangerous-root backstop still applies.
             mounted = ensure_host_workspace(raw, supervisor.config)
-            ws = validate_workspace_dir(raw, allowed_roots=[] if mounted else allowed)
+            relax = mounted or supervisor.config.agent.workspace_auto_mount
+            ws = validate_workspace_dir(
+                raw, allowed_roots=[] if relax else allowed
+            )
         except WorkspaceValidationError as e:
             raise ApiError(422, "validation_error", f"Invalid workspace: {e}")
         ws.mkdir(parents=True, exist_ok=True)
@@ -71,8 +74,9 @@ async def _bind_workspace(
         # stored host workspace before trusting it (no-op when disabled or
         # the path exists).
         mounted = ensure_host_workspace(stored, supervisor.config)
+        relax = mounted or supervisor.config.agent.workspace_auto_mount
         ws = validate_workspace_dir(
-            stored, allowed_roots=[] if mounted else allowed, must_exist=True
+            stored, allowed_roots=[] if relax else allowed, must_exist=True
         )
     except WorkspaceValidationError as e:
         raise ApiError(

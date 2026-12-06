@@ -51,7 +51,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         procps \
         sudo \
     && rm -rf /var/lib/apt/lists/* \
-    && echo 'claudio ALL=(root) NOPASSWD: /usr/bin/mount --bind /host/* *' \
+    && echo 'claudio ALL=(root) NOPASSWD: /usr/bin/mount --bind /host/* *, /usr/bin/mount --mkdir --bind /host/* *' \
          > /etc/sudoers.d/claudio-mount \
     && chmod 0440 /etc/sudoers.d/claudio-mount \
     && visudo -cf /etc/sudoers.d/claudio-mount

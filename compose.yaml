@@ -48,6 +48,15 @@ services:
       CLAUDIO__AGENT__HOST_EXECUTION_ENABLED: ${CLAUDIO_HOST_EXECUTION_ENABLED:-true}
       CLAUDIO__AGENT__HOST_EXECUTION_SOCKET: /run/claudio-host/host-exec.sock
       CLAUDIO__AGENT__WORKSPACE_ALLOWED_ROOTS: '["/workspace", "${CLAUDIO_HOST_PROJECTS_DIR:-/home/briggen/Dev/code/ai}"]'
+      # On-demand workspace mounting: when a session is created with a host
+      # path that does not exist in the container (the VS Code extension
+      # sends the open folder's path — anywhere on this machine), the backend
+      # bind-mounts exactly that directory from the /host mirror at the same
+      # absolute path. Needs the /host volume + CAP_SYS_ADMIN below; no
+      # per-project mount or redeploy needed. Symlinked paths (e.g.
+      # $HOME/Dev -> /run/media/...) are resolved inside the mirror.
+      CLAUDIO__AGENT__WORKSPACE_AUTO_MOUNT: "true"
+      CLAUDIO__AGENT__WORKSPACE_HOST_MIRROR: /host
 
       TZ: ${TZ:-UTC}
     volumes:
@@ -62,10 +71,22 @@ services:
       - ${CLAUDIO_WORKSPACE_DIR:-./workspace}:/workspace
       # The host projects root, mounted at its SAME host path so a VS Code
       # session binding to the open folder resolves inside the container.
-      - ${CLAUDIO_HOST_PROJECTS_DIR:-/home/briggen/Dev/code/ai}:${CLAUDIO_HOST_PROJECTS_DIR:-/home/briggen/Dev/code/ai}
+      - ${CLAUDIO_HOST_PROJECTS_DIR:-$HOME}:${CLAUDIO_HOST_PROJECTS_DIR:-$HOME}
       # The host-side runner creates this protected Unix socket before the
       # backend starts. Read-only mount permits connecting without managing it.
       - ${CLAUDIO_HOST_EXEC_DIR:-./.runtime}:/run/claudio-host:ro
+      # Host filesystem mirror — plumbing for workspace_auto_mount (see
+      # environment above). The backend bind-mounts only the exact session
+      # workspace from here into the container, at session creation time.
+      - /:/host:rslave
+    # Lets the backend's narrow `sudo mount --bind` rule (docker/backend/
+    # Dockerfile) create per-session workspace mounts.
+    cap_add:
+      - SYS_ADMIN
+    # The default docker-default AppArmor profile denies the mount syscall
+    # (EACCES) even with CAP_SYS_ADMIN, which breaks workspace_auto_mount.
+    security_opt:
+      - apparmor:unconfined
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8100/healthz"]
       interval: 15s

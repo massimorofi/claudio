@@ -62,8 +62,33 @@ def test_mounts_missing_path_from_mirror(tmp_path, recorded):
     src.mkdir(parents=True)
     cfg = make_config(auto_mount=True, mirror=str(mirror))
     assert mounts.ensure_host_workspace(str(target), cfg) is True
-    assert recorded == [["sudo", "-n", "mount", "--bind", str(src), str(target)]]
+    assert recorded == [
+        ["sudo", "-n", "mount", "--mkdir", "--bind", str(src), str(target)]
+    ]
     assert target.is_dir()  # mountpoint created
+
+
+def test_mkdir_bind_falls_back_to_plain_bind(tmp_path, monkeypatch):
+    mirror = tmp_path / "host"
+    target = tmp_path / "ws"
+    src = mirror / target.relative_to("/")
+    src.mkdir(parents=True)
+
+    calls: list[list[str]] = []
+
+    def first_fails(cmd, **kwargs):
+        calls.append(list(cmd))
+        if "--mkdir" in cmd:
+            raise subprocess.CalledProcessError(32, cmd, stderr="unrecognized option")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(mounts.subprocess, "run", first_fails)
+    cfg = make_config(auto_mount=True, mirror=str(mirror))
+    assert mounts.ensure_host_workspace(str(target), cfg) is True
+    assert calls == [
+        ["sudo", "-n", "mount", "--mkdir", "--bind", str(src), str(target)],
+        ["sudo", "-n", "mount", "--bind", str(src), str(target)],
+    ]
 
 
 def test_relative_path_is_noop(tmp_path, recorded):
@@ -98,8 +123,10 @@ def test_absent_mirror_dir_raises(tmp_path, recorded):
 
 def test_mount_inside_mirror_refused(tmp_path, recorded):
     mirror = tmp_path / "host"
+    mirror.mkdir(parents=True)
+    # A *missing* path inside the mirror would otherwise be mirrored into
+    # itself; existing paths short-circuit earlier as a plain no-op.
     nested = mirror / "somewhere"
-    nested.mkdir(parents=True)
     cfg = make_config(auto_mount=True, mirror=str(mirror))
     with pytest.raises(WorkspaceValidationError, match="inside the host mirror"):
         mounts.ensure_host_workspace(str(nested), cfg)

@@ -226,7 +226,8 @@ async def create_session(request: Request) -> dict:
         # workspace is exempt from the static allowlist — enabling auto-mount
         # is the operator opting into arbitrary host directories.
         mounted = ensure_host_workspace(raw, supervisor.config)
-        ws = validate_workspace_dir(raw, allowed_roots=[] if mounted else allowed)
+        relax = mounted or supervisor.config.agent.workspace_auto_mount
+        ws = validate_workspace_dir(raw, allowed_roots=[] if relax else allowed)
     except WorkspaceValidationError as e:
         raise ApiError(422, "validation_error", f"Invalid workspace: {e}")
     ws.mkdir(parents=True, exist_ok=True)
