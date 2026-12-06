@@ -8,6 +8,10 @@ same three entry points regardless of where the bytes come from:
 * :meth:`WorkspaceExplorer.list_dir` — directory listing
 * :meth:`WorkspaceExplorer.lookup` — path lookup (stat-like metadata)
 * :meth:`WorkspaceExplorer.read_file` — file content
+* :meth:`WorkspaceExplorer.guard_recent_changes` — filter code-graph
+  ``recent_changes`` results: a reported path is only usable when it is
+  bound to a current workspace scope and exists on the current filesystem
+  (see :mod:`claudio.recent_changes`)
 
 Selection rule
 --------------
@@ -34,10 +38,12 @@ client, which is how tests mock the network.
 from __future__ import annotations
 
 import logging
+import os
 import posixpath
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from . import recent_changes as _recent_changes
 from . import workspace_state
 from .github_api_client import (
     DEFAULT_BASE_URL,
@@ -52,6 +58,7 @@ __all__ = [
     "MODE_LOCAL",
     "MODE_REMOTE_FALLBACK",
     "WorkspaceExplorer",
+    "guard_recent_changes_for_workspace",
     "open_workspace",
     "session_mode",
     "logged_modes",
@@ -229,7 +236,70 @@ class WorkspaceExplorer:
         return {"mode": self.mode, "path": rel, "content": text,
                 "size": len(text.encode("utf-8"))}
 
+    # -- code-graph recent_changes guard -----------------------------------------
+
+    def _candidate_exists(self, candidate: str) -> bool:
+        """Existence of a resolved absolute path, served by the selected source.
+
+        Paths inside this workspace are checked through the source that
+        actually serves it (filesystem stat in ``local`` mode, the contents
+        endpoint in ``remote_fallback`` mode). Paths inside an additional
+        declared scope (a sibling repository reported by the code-graph
+        workspace layer) are checked directly on the current filesystem.
+        """
+        try:
+            rel = posixpath.relpath(str(candidate), str(self.root))
+        except ValueError:
+            return False
+        if rel == ".." or rel.startswith("../"):
+            return os.path.exists(candidate)
+        try:
+            return bool(self.lookup(rel).get("exists"))
+        except (ValueError, NotADirectoryError, FileNotFoundError):
+            return False
+
+    def guard_recent_changes(self,
+                             result: Any,
+                             scopes: Optional[Any] = None) -> Dict[str, Any]:
+        """Filter a code-graph ``recent_changes`` payload against this workspace.
+
+        This is the consumer-side guard every caller must pass
+        ``recent_changes`` results through before treating a reported path
+        as usable. Each entry is cross-checked against the scopes bound to
+        the current workspace -- this explorer's root plus any repository/
+        scope records reported by the code-graph workspace ``repos``/
+        ``scopes`` calls (plain path strings or dicts with a path-ish key)
+        -- and a bound path is then verified to exist on the current
+        filesystem (or remote source, in fallback mode). Paths not bound to
+        the current workspace are skipped and flagged in ``rejected``, never
+        assumed accessible. Returns the
+        :func:`claudio.recent_changes.guard_recent_changes` verdict dict
+        (``checked`` / ``usable`` / ``rejected``).
+        """
+        bound: List[Any] = [str(self.root)]
+        if scopes:
+            bound.extend(list(scopes))
+        return _recent_changes.guard_recent_changes(result, bound,
+                                                    exists=self._candidate_exists)
+
 
 def open_workspace(root: PathLike, **kwargs: Any) -> WorkspaceExplorer:
     """Build a :class:`WorkspaceExplorer` for ``root`` (detector decides mode)."""
     return WorkspaceExplorer(root, **kwargs)
+
+
+def guard_recent_changes_for_workspace(root: PathLike,
+                                       result: Any,
+                                       scopes: Optional[Any] = None,
+                                       **kwargs: Any) -> Dict[str, Any]:
+    """One-shot guard for a ``recent_changes`` payload against a workspace.
+
+    Opens the workspace at ``root`` (detector picks local vs remote
+    fallback) and filters ``result`` through
+    :meth:`WorkspaceExplorer.guard_recent_changes`, cross-checking every
+    reported path against the workspace scope plus ``scopes`` (the
+    code-graph workspace ``repos``/``scopes`` records) and verifying
+    existence on the current filesystem before anything is treated as
+    usable.
+    """
+    return WorkspaceExplorer(root, **kwargs).guard_recent_changes(result, scopes)
