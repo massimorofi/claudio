@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Coroutine
 
 from .files import read_file, write_file, edit_file, list_dir, rewind_files, batch_read
+from .edit_tool import surgical_edit
 from .search import search_with_context, locate_symbol
 from .shell import run_command
 from .web import web_fetch, web_search
@@ -42,6 +43,10 @@ TOOL_META: dict[str, ToolMeta] = {
     "read_file": ToolMeta("read_file", is_read_only=True, path_arg="path", concurrency="read_only"),
     "write_file": ToolMeta("write_file", is_destructive=True, path_arg="path", concurrency="state_mutating"),
     "edit_file": ToolMeta("edit_file", is_destructive=True, path_arg="path", concurrency="state_mutating"),
+    # Surgical edit over the claudio.surgical_edit primitive: exact-count
+    # guard, unified-diff preview and dry run. Writes, so destructive and
+    # serialized like edit_file.
+    "surgical_edit": ToolMeta("surgical_edit", is_destructive=True, path_arg="path", concurrency="state_mutating"),
     "list_dir": ToolMeta("list_dir", is_read_only=True, path_arg="path", concurrency="read_only"),
     # Compound read-only tools (issue #58 Inc 2): one call replaces a
     # grep-then-read or multi-read sequence, so no extra LLM turn is spent.
@@ -87,6 +92,7 @@ TOOL_FUNCTIONS: dict[str, Callable[..., Coroutine[Any, Any, Any]]] = {
     "read_file": read_file,
     "write_file": write_file,
     "edit_file": edit_file,
+    "surgical_edit": surgical_edit,
     "list_dir": list_dir,
     "batch_read": batch_read,
     "search_with_context": search_with_context,
