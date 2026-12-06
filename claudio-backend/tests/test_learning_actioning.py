@@ -11,6 +11,9 @@ must terminate as exactly one of two states:
 There is no third, silent outcome: a run can never end "blocked" with neither
 an applied improvement nor an explanation. Constructing a failed outcome
 without a reason (or any status outside applied/failed) is rejected outright.
+The terminal outcome is propagated into the workflow status/report output
+(:mod:`claudio_core.learning_workflow`): a failed learning step displays the
+concrete reason instead of a bare "blocked" state (workflow e09a9190).
 
 Run:  PYTHONPATH=benchmark python -m pytest tests/test_learning_actioning.py -q
 """
@@ -26,6 +29,15 @@ from claudio_core.learning_memory import (
     LearningActionOutcome,
     list_actioned_learnings,
     save_actioned_learning,
+)
+from claudio_core.learning_workflow import (
+    STEP_APPLIED,
+    STEP_FAILED,
+    WORKFLOW_BLOCKED,
+    WORKFLOW_DONE,
+    LearningWorkflowStep,
+    build_learning_workflow_report,
+    learning_step_from_outcome,
 )
 
 LEARNING_TEXT = "run pytest with PYTHONPATH=benchmark"
@@ -157,3 +169,90 @@ def test_learning_actioning_silent_blocked_outcome_is_unconstructable():
         LearningActionOutcome(status=ACTION_FAILED, reason="   ")
     with pytest.raises(ValueError):
         LearningActionOutcome(status="blocked", reason="no explanation")
+
+
+@pytest.mark.asyncio
+async def test_learning_actioning_workflow_regression(tmp_path):
+    """Workflow e09a9190 regression: the code fix (aggregation and tests)
+    succeeded but the learning could not be applied. The workflow status/
+    report record must carry the concrete failure reason — never a bare
+    "blocked" state with no explanation."""
+    db = await _open(tmp_path)
+    try:
+        # The learning could not be applied: the repository was not done
+        # when the planner actioned the learning.
+        outcome = await save_actioned_learning(
+            db,
+            repo="acme/app",
+            learning=Learning(
+                category="testing",
+                title=LEARNING_TEXT,
+                fix_applied=LEARNING_TEXT,
+                validated=True,
+            ),
+            repo_status="running",
+            run_id="r-e09a9190",
+        )
+        assert outcome.status == ACTION_FAILED
+
+        # The code fix itself verified: aggregation and tests green.
+        report = build_learning_workflow_report(
+            "e09a9190", code_fix_ok=True, learning_outcome=outcome
+        )
+        record = report.to_dict()
+
+        assert record["workflow_id"] == "e09a9190"
+        assert record["code_fix_ok"] is True
+        assert record["status"] == WORKFLOW_BLOCKED
+        # The learning step is failed and carries the concrete reason.
+        assert record["learning"]["status"] == STEP_FAILED
+        assert record["learning"]["reason"].strip(), (
+            "a failed learning step must display the concrete reason, "
+            "not a bare blocked state"
+        )
+        # The reason is the one produced by the learning-application path.
+        assert record["learning"]["reason"] == outcome.reason
+        # And it is propagated to the top-level workflow record.
+        assert record["reason"].strip()
+        assert record["reason"] == outcome.reason
+        assert "running" in record["reason"]
+        assert "done" in record["reason"]
+        assert await list_actioned_learnings(db, repo="acme/app") == []
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_learning_actioning_workflow_report_applied_path(tmp_path):
+    """When the learning lands, the workflow report is ``done``: the step
+    is ``applied`` with the stored entry id and no failure reason."""
+    db = await _open(tmp_path)
+    try:
+        outcome = await save_actioned_learning(
+            db, repo="acme/app", learning=LEARNING_TEXT, repo_status="done"
+        )
+        assert outcome.status == ACTION_APPLIED
+        record = build_learning_workflow_report(
+            "wf-1", code_fix_ok=True, learning_outcome=outcome
+        ).to_dict()
+        assert record["status"] == WORKFLOW_DONE
+        assert record["reason"] == ""
+        assert record["learning"]["status"] == STEP_APPLIED
+        assert record["learning"]["reason"] == ""
+        assert record["learning"]["entry_id"] == outcome.entry["id"]
+    finally:
+        await db.close()
+
+
+def test_learning_actioning_workflow_blocked_step_is_unconstructable():
+    """The workflow view forbids the old bare state too: a failed step
+    without a reason, and a ``blocked`` step status, are rejected at
+    construction, so no report can lose the concrete failure reason."""
+    with pytest.raises(ValueError):
+        LearningWorkflowStep(status=STEP_FAILED, reason="")
+    with pytest.raises(ValueError):
+        LearningWorkflowStep(status="blocked", reason="no explanation")
+    outcome = LearningActionOutcome(status=ACTION_FAILED, reason="store write failed")
+    step = learning_step_from_outcome(outcome)
+    assert step.failed is True
+    assert step.reason == "store write failed"
