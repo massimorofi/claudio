@@ -18,6 +18,8 @@ from claudio_core.db import Database
 from claudio_core.instructions import build_planner_context, build_static_instructions
 from claudio_core.learning import Learning
 from claudio_core.learning_memory import (
+    ACTION_APPLIED,
+    ACTION_FAILED,
     LEARNING_MEMORY_HEADER,
     list_actioned_learnings,
     load_project_memory_block,
@@ -39,20 +41,22 @@ async def _open(tmp_path, name="claudio.db"):
 async def test_save_actioned_learning_is_retrievable_for_repo_scope(tmp_path):
     db = await _open(tmp_path)
     try:
-        saved = await save_actioned_learning(
+        outcome = await save_actioned_learning(
             db,
             repo="acme/app",
             learning=LEARNING_TEXT,
             repo_status="done",
         )
-        assert saved is not None
-        assert saved["repo_key"] == "acme/app"
-        assert saved["content"] == LEARNING_TEXT
+        assert outcome.applied
+        assert outcome.status == ACTION_APPLIED
+        assert outcome.entry is not None
+        assert outcome.entry["repo_key"] == "acme/app"
+        assert outcome.entry["content"] == LEARNING_TEXT
 
         entries = await list_actioned_learnings(db, repo="acme/app")
         assert len(entries) == 1
         assert entries[0]["content"] == LEARNING_TEXT
-        assert entries[0]["id"] == saved["id"]
+        assert entries[0]["id"] == outcome.entry["id"]
     finally:
         await db.close()
 
@@ -111,10 +115,13 @@ async def test_entry_survives_across_sessions(tmp_path):
 async def test_learning_not_saved_when_repo_status_is_not_done(tmp_path):
     db = await _open(tmp_path)
     try:
-        saved = await save_actioned_learning(
+        outcome = await save_actioned_learning(
             db, repo="acme/app", learning=LEARNING_TEXT, repo_status="running"
         )
-        assert saved is None
+        assert outcome.status == ACTION_FAILED
+        assert outcome.reason.strip()
+        assert "running" in outcome.reason
+        assert outcome.entry is None
         assert await list_actioned_learnings(db, repo="acme/app") == []
     finally:
         await db.close()

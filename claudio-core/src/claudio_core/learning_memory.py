@@ -12,8 +12,13 @@ Design rules, mirroring :mod:`claudio_core.memory`:
 * Every read and every write is partitioned by ``repo_key``. Two repositories
   are fully isolated; there is no query that can cross them.
 * The store only accepts learnings actioned against a ``done`` repository.
-  Any other status is a no-op: an in-flight or failed repo must not pollute
-  project memory with knowledge that was never validated on finished work.
+  An in-flight or failed repo must not pollute project memory with knowledge
+  that was never validated on finished work — but a rejected action is never
+  silent: it terminates as ``failed`` carrying a concrete reason.
+* Every execution of the application path terminates as one of exactly two
+  states: ``applied`` (the learning reached project memory) or ``failed``
+  (nothing was written and ``reason`` explains why). There is no third,
+  silent outcome.
 * Persistence is the database file itself: reopening a :class:`Database` on
   the same path in a later session sees the same rows.
 
@@ -25,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -35,6 +41,46 @@ logger = logging.getLogger(__name__)
 
 #: The only repository status whose actioned learnings reach project memory.
 REPO_STATUS_DONE = "done"
+
+#: Terminal state: the learning was written into project memory.
+ACTION_APPLIED = "applied"
+
+#: Terminal state: nothing was written and ``reason`` explains why.
+ACTION_FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class LearningActionOutcome:
+    """Terminal outcome of one learning-action execution.
+
+    Exactly one of the two states is ever produced: :data:`ACTION_APPLIED`
+    (with the stored ``entry``) or :data:`ACTION_FAILED` (with a concrete,
+    non-empty ``reason``). A failed action can never be silent: constructing
+    one without a reason is an error, so no code path can terminate as an
+    unexplained no-op.
+    """
+
+    status: str
+    reason: str = ""
+    entry: dict[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        if self.status not in (ACTION_APPLIED, ACTION_FAILED):
+            raise ValueError(
+                "learning action status must be "
+                f"{ACTION_APPLIED!r} or {ACTION_FAILED!r}, got {self.status!r}"
+            )
+        if self.status == ACTION_FAILED and not (self.reason or "").strip():
+            raise ValueError(
+                "a failed learning action must carry a non-empty reason"
+            )
+
+    @property
+    def applied(self) -> bool:
+        return self.status == ACTION_APPLIED
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"status": self.status, "reason": self.reason, "entry": self.entry}
 
 #: Default category for entries saved without an explicit one.
 DEFAULT_LEARNING_CATEGORY = "learning"
@@ -145,45 +191,74 @@ async def save_actioned_learning(
     repo_status: str = REPO_STATUS_DONE,
     session_id: str | None = None,
     run_id: str | None = None,
-) -> dict[str, Any] | None:
+) -> LearningActionOutcome:
     """Persist a learning actioned against ``repo`` into project memory.
 
-    Returns the stored row, or ``None`` when ``repo_status`` is not ``done``
-    (nothing is written in that case: only finished repositories receive
-    actioned learnings). The entry is keyed by the normalized repository
-    identity and survives across sessions in the database file.
+    Every execution terminates as exactly one of two states, never silently:
+
+    * :data:`ACTION_APPLIED` — the learning was written; ``entry`` carries
+      the stored row, keyed by the normalized repository identity and
+      surviving across sessions in the database file.
+    * :data:`ACTION_FAILED` — nothing was written and ``reason`` is a
+      concrete, non-empty explanation (repository not ``done``, unusable
+      repository identity, invalid learning payload, or a store write
+      error). There is no third, unexplained outcome.
     """
-    if (repo_status or "").strip().lower() != REPO_STATUS_DONE:
-        logger.debug(
-            "skipping learning save: repo status %r is not %r",
-            repo_status,
-            REPO_STATUS_DONE,
+    status_norm = (repo_status or "").strip().lower()
+    if status_norm != REPO_STATUS_DONE:
+        reason = (
+            f"learning not actioned: repository {repo!r} has status "
+            f"{repo_status!r}; only repositories with status "
+            f"{REPO_STATUS_DONE!r} accept actioned learnings"
         )
-        return None
-    repo_key = normalize_repo_key(repo)
-    fields = _learning_fields(learning)
-    await ensure_schema(db)
-    cur = await db.conn.execute(
-        f"INSERT INTO {TABLE_LEARNING_MEMORY} "
-        "(repo_key, category, title, content, actioned_at, session_id, run_id, active) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
-        (
-            repo_key,
-            fields["category"],
-            fields["title"],
-            fields["content"],
-            datetime.now(timezone.utc).isoformat(),
-            session_id,
-            run_id,
-        ),
-    )
-    await db.conn.commit()
-    entry_id = int(cur.lastrowid or 0)
-    async with db.conn.execute(
-        f"SELECT * FROM {TABLE_LEARNING_MEMORY} WHERE id = ?", (entry_id,)
-    ) as cur:
-        row = await cur.fetchone()
-    return dict(row) if row else None
+        logger.info("learning action failed: %s", reason)
+        return LearningActionOutcome(status=ACTION_FAILED, reason=reason)
+    try:
+        repo_key = normalize_repo_key(repo)
+    except ValueError as exc:
+        reason = f"learning not actioned: repository identity is unusable: {exc}"
+        logger.info("learning action failed: %s", reason)
+        return LearningActionOutcome(status=ACTION_FAILED, reason=reason)
+    try:
+        fields = _learning_fields(learning)
+    except (ValueError, TypeError) as exc:
+        reason = f"learning not actioned: invalid learning payload: {exc}"
+        logger.info("learning action failed: %s", reason)
+        return LearningActionOutcome(status=ACTION_FAILED, reason=reason)
+    try:
+        await ensure_schema(db)
+        cur = await db.conn.execute(
+            f"INSERT INTO {TABLE_LEARNING_MEMORY} "
+            "(repo_key, category, title, content, actioned_at, session_id, run_id, active) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 1)",
+            (
+                repo_key,
+                fields["category"],
+                fields["title"],
+                fields["content"],
+                datetime.now(timezone.utc).isoformat(),
+                session_id,
+                run_id,
+            ),
+        )
+        await db.conn.commit()
+        entry_id = int(cur.lastrowid or 0)
+        async with db.conn.execute(
+            f"SELECT * FROM {TABLE_LEARNING_MEMORY} WHERE id = ?", (entry_id,)
+        ) as cur:
+            row = await cur.fetchone()
+    except Exception as exc:  # noqa: BLE001 - the failure must be reported, not silent
+        reason = f"learning not actioned: store write failed: {exc}"
+        logger.warning("learning action failed: %s", reason)
+        return LearningActionOutcome(status=ACTION_FAILED, reason=reason)
+    if row is None:
+        reason = (
+            "learning not actioned: the insert reported success but no stored "
+            f"row was found for repository {repo_key!r}"
+        )
+        logger.warning("learning action failed: %s", reason)
+        return LearningActionOutcome(status=ACTION_FAILED, reason=reason)
+    return LearningActionOutcome(status=ACTION_APPLIED, entry=dict(row))
 
 
 async def list_actioned_learnings(
