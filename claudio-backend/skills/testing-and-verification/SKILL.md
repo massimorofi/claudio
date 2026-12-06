@@ -94,6 +94,23 @@ until it has been exercised, not merely type-checked.**
     assert with `pytest.approx(value, abs=1e-4)` — or derive the
     expectation from the same inputs the code uses.
 
+## Derive expected values from source quantities
+
+When asserting on a computed quantity (ratio, rate, total, average), the
+expected value MUST be expressed from the same source quantities the
+implementation uses — never hand-typed as a rounded literal.
+
+- Wrong: `assert cache_hit_ratio == pytest.approx(0.54)` — a rounded literal
+  detached from the inputs that produced it.
+- Right: `assert cache_hit_ratio == pytest.approx(650/1200)` — the same source
+  quantities (650 cached / 1200 prompt tokens) the implementation divides.
+
+Root cause (workflow bf56774a, telemetry-ratio): a cache-hit-ratio assertion
+hardcoded the rounded constant `0.5417` instead of the exact ratio `650/1200`,
+so the test drifted from the implementation and the rounding masked the
+defect. Deriving the expectation from the source quantities makes assertions
+track the implementation, so drift is caught rather than hidden by rounding.
+
 ## When to use this skill
 
 "Verify this works", "run the e2e/integration/smoke tests", "write a
