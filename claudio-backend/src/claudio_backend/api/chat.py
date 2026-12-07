@@ -43,7 +43,9 @@ async def _bind_workspace(
             # Bind-mount a missing host workspace on the fly (no-op when
             # disabled or the path exists). Mounted paths skip the static
             # allowlist; the dangerous-root backstop still applies.
-            mounted = ensure_host_workspace(raw, supervisor.config)
+            mounted = await asyncio.to_thread(
+                ensure_host_workspace, raw, supervisor.config
+            )
             relax = mounted or supervisor.config.agent.workspace_auto_mount
             ws = validate_workspace_dir(
                 raw, allowed_roots=[] if relax else allowed
@@ -73,7 +75,9 @@ async def _bind_workspace(
         # Bind mounts do not survive a container restart, so re-mount the
         # stored host workspace before trusting it (no-op when disabled or
         # the path exists).
-        mounted = ensure_host_workspace(stored, supervisor.config)
+        mounted = await asyncio.to_thread(
+            ensure_host_workspace, stored, supervisor.config
+        )
         relax = mounted or supervisor.config.agent.workspace_auto_mount
         ws = validate_workspace_dir(
             stored, allowed_roots=[] if relax else allowed, must_exist=True

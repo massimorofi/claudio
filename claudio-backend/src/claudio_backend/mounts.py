@@ -14,8 +14,10 @@ The mount is performed via ``sudo mount --bind`` (the backend process runs as
 the unprivileged ``claudio`` user; the image grants that user a narrow
 sudoers rule and the container gets CAP_SYS_ADMIN). Mounts live in the
 container's own mount namespace: they are private to this container and
-disappear when it is recreated — which is why the resume path re-runs this
-check before trusting a stored workspace.
+disappear when it is restarted or recreated — which is why the resume path
+re-runs this check before trusting a stored workspace, and why an existing
+but *empty* directory whose host-mirror counterpart has content is treated
+as a leftover mountpoint and re-mounted.
 
 A workspace that was auto-mounted is exempt from the
 ``workspace_allowed_roots`` allowlist at the call sites (the operator opted
@@ -31,7 +33,7 @@ from pathlib import Path
 
 from claudio_core.settings import AppConfig
 
-from .paths import WorkspaceValidationError
+from .paths import WorkspaceValidationError, validate_workspace_dir
 
 log = logging.getLogger(__name__)
 
@@ -73,6 +75,24 @@ def _cleanup_mountpoint(p: Path) -> None:
         pass
 
 
+def _is_empty_dir(p: Path) -> bool:
+    try:
+        next(p.iterdir())
+    except StopIteration:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _inside(p: Path, parent: Path) -> bool:
+    try:
+        p.relative_to(parent)
+    except ValueError:
+        return False
+    return True
+
+
 def ensure_host_workspace(raw: str, config: AppConfig) -> bool:
     """Make ``raw`` exist inside this container, bind-mounting it if needed.
 
@@ -90,44 +110,75 @@ def ensure_host_workspace(raw: str, config: AppConfig) -> bool:
     if not getattr(agent, "workspace_auto_mount", False):
         return False
 
-    p = Path(str(raw).strip()).expanduser()
+    # Collapse ``..``/``.`` lexically *before* anything touches the
+    # filesystem: the mount target is passed to sudo as a string and resolved
+    # by the kernel, while the mirror source is built component-wise — an
+    # uncollapsed ``..`` would make the two disagree and could bind a host
+    # directory onto an existing container path (shadowing container
+    # internals, defeating the exists() guard below).
+    p = Path(os.path.normpath(str(Path(str(raw).strip()).expanduser())))
     if not p.is_absolute():
         return False
-    if p.exists():
-        # A mountpoint here was placed by us (previous session) or by the
-        # operator (compose volume); a plain directory is the normal
-        # in-container case and stays subject to the allowlist.
-        return os.path.ismount(p)
+
+    # Run the dangerous-root / backend-data-dir backstop BEFORE any mount
+    # side effect, so a request that validation would ultimately reject can
+    # never leave a bind mount or junk mountpoint behind.
+    validate_workspace_dir(str(p), allowed_roots=[], must_exist=False)
 
     mirror_raw = str(getattr(agent, "workspace_host_mirror", "") or "").strip()
-    if not mirror_raw:
-        # Nothing to mount from; let validate_workspace_dir report the missing
-        # path with its usual message rather than inventing a second one.
-        return False
-    mirror = Path(mirror_raw).expanduser()
-    if not mirror.is_dir():
-        raise WorkspaceValidationError(
-            f"workspace path does not exist: {p}, and the auto-mount mirror "
-            f"{mirror} is not available (mount the host filesystem there, or "
-            "disable agent.workspace_auto_mount)"
-        )
-    # Refuse to mirror the mirror into itself (weird recursion, no legitimate
-    # use).
-    try:
-        p.relative_to(mirror)
-    except ValueError:
-        pass
-    else:
-        raise WorkspaceValidationError(
-            f"refusing to auto-mount {p}: it is inside the host mirror {mirror}"
-        )
+    mirror = Path(mirror_raw).expanduser() if mirror_raw else None
+    mirror_ok = bool(mirror is not None and mirror.is_dir())
 
-    src = _mirror_resolve(mirror, p)
-    if not src.is_dir():
-        raise WorkspaceValidationError(
-            f"workspace path does not exist: {p} (not found in the host "
-            f"mirror at {src})"
-        )
+    if p.exists():
+        if os.path.ismount(p):
+            # A mountpoint placed by us (previous session) or by the operator
+            # (compose volume).
+            return True
+        if not mirror_ok:
+            # Plain in-container directory; nothing to mount from anyway.
+            return False
+        src = _mirror_resolve(mirror, p)
+        # A bind mount does not survive a container *restart* (the mount
+        # namespace is torn down) but the mountpoint directory we created
+        # persists in the writable layer. Without this check the resume path
+        # would silently operate on that empty leftover. Re-mount only in
+        # exactly that case: our directory is empty while the host mirror has
+        # content for it. Any other existing directory is the normal
+        # in-container case and stays subject to the allowlist.
+        if (
+            _is_empty_dir(p)
+            and not _inside(p, mirror)
+            and src.is_dir()
+            and not _is_empty_dir(src)
+        ):
+            pass  # fall through to the mount below
+        else:
+            return False
+    else:
+        if not mirror_raw:
+            # Nothing to mount from; let validate_workspace_dir report the
+            # missing path with its usual message rather than inventing a
+            # second one.
+            return False
+        if not mirror_ok:
+            raise WorkspaceValidationError(
+                f"workspace path does not exist: {p}, and the auto-mount "
+                f"mirror {mirror} is not available (mount the host "
+                "filesystem there, or disable agent.workspace_auto_mount)"
+            )
+        # Refuse to mirror the mirror into itself (weird recursion, no
+        # legitimate use).
+        if _inside(p, mirror):
+            raise WorkspaceValidationError(
+                f"refusing to auto-mount {p}: it is inside the host mirror "
+                f"{mirror}"
+            )
+        src = _mirror_resolve(mirror, p)
+        if not src.is_dir():
+            raise WorkspaceValidationError(
+                f"workspace path does not exist: {p} (not found in the host "
+                f"mirror at {src})"
+            )
 
     try:
         p.mkdir(parents=True, exist_ok=True)

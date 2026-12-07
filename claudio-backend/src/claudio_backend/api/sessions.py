@@ -1,6 +1,7 @@
 """Session endpoints."""
 from __future__ import annotations
 
+import asyncio
 import uuid
 from pathlib import Path
 
@@ -225,7 +226,9 @@ async def create_session(request: Request) -> dict:
         # the fly (no-op when disabled or the path already exists). A mounted
         # workspace is exempt from the static allowlist — enabling auto-mount
         # is the operator opting into arbitrary host directories.
-        mounted = ensure_host_workspace(raw, supervisor.config)
+        mounted = await asyncio.to_thread(
+            ensure_host_workspace, raw, supervisor.config
+        )
         relax = mounted or supervisor.config.agent.workspace_auto_mount
         ws = validate_workspace_dir(raw, allowed_roots=[] if relax else allowed)
     except WorkspaceValidationError as e:

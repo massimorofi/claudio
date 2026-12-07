@@ -149,6 +149,73 @@ def test_mount_failure_cleans_up_mountpoint(tmp_path, monkeypatch):
     assert not target.exists()
 
 
+def test_dotdot_normalized_before_mount(tmp_path, recorded):
+    mirror = tmp_path / "host"
+    target = tmp_path / "ws"
+    src = mirror / target.relative_to("/")
+    src.mkdir(parents=True)
+    cfg = make_config(auto_mount=True, mirror=str(mirror))
+    raw = f"{target}/sub/../"  # normpath -> exactly `target`
+    assert mounts.ensure_host_workspace(raw, cfg) is True
+    # The mount target passed to sudo must be the collapsed path: an
+    # uncollapsed `..` would make kernel resolution of the target disagree
+    # with the component-wise mirror source.
+    assert recorded == [
+        ["sudo", "-n", "mount", "--mkdir", "--bind", str(src), str(target)]
+    ]
+
+
+def test_dangerous_root_rejected_before_any_mount(tmp_path, recorded):
+    # The dangerous-root backstop must run BEFORE the mount side effect, so a
+    # rejected request never leaves a bind mount shadowing container paths.
+    mirror = tmp_path / "host"
+    etc = mirror / "etc"
+    etc.mkdir(parents=True)
+    cfg = make_config(auto_mount=True, mirror=str(mirror))
+    with pytest.raises(WorkspaceValidationError, match="dangerous"):
+        mounts.ensure_host_workspace("/etc", cfg)
+    assert recorded == []
+
+
+def test_leftover_mountpoint_is_remounted(tmp_path, recorded):
+    # After `docker restart` the bind mount is gone but the empty mountpoint
+    # directory survives in the writable layer; resume must re-mount, not
+    # silently work in the empty directory.
+    mirror = tmp_path / "host"
+    target = tmp_path / "ws"
+    src = mirror / target.relative_to("/")
+    (src / "real-file.txt").mkdir(parents=True)
+    target.mkdir()  # empty leftover
+    cfg = make_config(auto_mount=True, mirror=str(mirror))
+    assert mounts.ensure_host_workspace(str(target), cfg) is True
+    assert recorded == [
+        ["sudo", "-n", "mount", "--mkdir", "--bind", str(src), str(target)]
+    ]
+
+
+def test_nonempty_existing_dir_not_remounted(tmp_path, recorded):
+    mirror = tmp_path / "host"
+    target = tmp_path / "ws"
+    src = mirror / target.relative_to("/")
+    src.mkdir(parents=True)
+    (src / "f").mkdir()
+    target.mkdir()
+    (target / "own-file").write_text("x")  # real in-container content
+    cfg = make_config(auto_mount=True, mirror=str(mirror))
+    assert mounts.ensure_host_workspace(str(target), cfg) is False
+    assert recorded == []
+
+
+def test_empty_dir_with_empty_mirror_is_noop(tmp_path, recorded):
+    mirror = tmp_path / "host"
+    target = tmp_path / "ws"
+    (mirror / target.relative_to("/")).mkdir(parents=True)
+    target.mkdir()
+    cfg = make_config(auto_mount=True, mirror=str(mirror))
+    assert mounts.ensure_host_workspace(str(target), cfg) is False
+    assert recorded == []
+
+
 def test_dangerous_root_still_rejected_by_validation(tmp_path):
     # ensure_host_workspace itself does not police dangerous roots; the
     # validate_workspace_dir backstop does, and it runs after the mount.
