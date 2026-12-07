@@ -35,8 +35,23 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+# The repository root carries a `tests -> claudio-backend/tests` symlink.
+# Pin collection to the real directory so the same files can never be
+# collected twice (once through the symlink, once through the real path).
 testpaths = ["tests"]
-pythonpath = ["src"]
+# Import each test module by resolved path so same-basename modules (e.g.
+# claudio-core/tests/test_issue58_*.py vs claudio-backend/tests/test_issue58_*.py)
+# cannot shadow each other through sys.path insertion.
+addopts = ["--import-mode=importlib"]
+# importlib mode no longer prepends the tests dir to sys.path, so keep it
+# importable explicitly (test_contract_shapes.py does `from test_e2e import ...`).
+pythonpath = ["src", "tests"]
+# Explicit recursion guard: traversal stays inside `tests` even if the
+# invocation args widen beyond testpaths.
+norecursedirs = [
+    "*.egg", ".*", "_darcs", "build", "CVS", "dist", "node_modules", "venv", "{arch}",
+    "src", "scripts", "skills", "config",
+]
 
 # --- Contract enforcement -------------------------------------------------
 # Only the engine may touch ADK. Everything else (API routes, run
