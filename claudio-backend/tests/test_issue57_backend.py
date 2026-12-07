@@ -93,6 +93,51 @@ def test_version_endpoint_reports_selected_engine():
     assert result["engine"] == "adk"
     assert "engine_version" in result
     assert "engine_capabilities" in result
+    # A healthy supervisor carries no engine error.
+    assert result["engine_error"] is None
+
+
+def test_version_endpoint_surfaces_engine_error():
+    """A failed engine start must reach the UI, not hide behind 'unknown'."""
+    import types
+    from claudio_backend.api.system import version
+
+    eng = create_engine(
+        AppConfig.model_validate({"engine": {"kind": "claude_code"}}), db=None
+    )
+    sup = types.SimpleNamespace(engine=eng, engine_error="endpoint not declared compatible")
+    req = types.SimpleNamespace(app=types.SimpleNamespace(state=types.SimpleNamespace(supervisor=sup)))
+    result = asyncio.run(version(req))
+    assert result["engine"] == "claude_code"
+    assert result["engine_version"] == "unknown"
+    assert result["engine_error"] == "endpoint not declared compatible"
+
+
+def test_supervisor_records_engine_start_error(tmp_path, monkeypatch):
+    from claudio_backend import supervisor as sup_mod
+    from claudio_backend.supervisor import Supervisor
+
+    class _BrokenEngine:
+        profile_health = None
+
+        async def start(self):
+            raise EngineError(
+                "engine_endpoint_unsupported", "endpoint not declared compatible"
+            )
+
+        async def close(self):
+            return None
+
+    monkeypatch.setattr(sup_mod, "create_engine", lambda *a, **k: _BrokenEngine())
+    sup = Supervisor(tmp_path)
+
+    async def go():
+        with pytest.raises(EngineError):
+            await sup.start()
+
+    asyncio.run(go())
+    assert sup.engine_error == "endpoint not declared compatible"
+    assert sup.engine_ready is False
 
 
 # ---------------------------------------------------------------------------

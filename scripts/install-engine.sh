@@ -138,7 +138,12 @@ elif [ "$ENGINE" = "claude_code" ]; then
   set_env "ANTHROPIC_API_KEY" "$AK"
   set_env "CLAUDIO__LLM__MODEL" "$(prompt 'Claude Code model id' "${LLM_MODEL:-claude-sonnet-4-5}")"
   set_env "CLAUDIO_ENGINE" "claude_code"
-  set_env "CLAUDE_CODE_VERSION" "$(prompt 'Claude Code CLI version to pin' '0.0.0-pin-me')"
+  # Pin the Claude Code CLI version baked into the image (do not use 'latest').
+  # The .env.example placeholder is not a real npm version; treat it as unset
+  # so pressing Enter picks the known-good default instead of failing the build.
+  CLAUDE_PIN="$(grep -E '^CLAUDE_CODE_VERSION=' "$ENV_FILE" | head -1 | cut -d= -f2-)"
+  [ "$CLAUDE_PIN" = "0.0.0-pin-me" ] && CLAUDE_PIN=""
+  set_env "CLAUDE_CODE_VERSION" "$(prompt 'Claude Code CLI version to pin' "${CLAUDE_PIN:-2.1.337}")"
   ALLOW="$(prompt 'Endpoint is Anthropic-compatible / verified gateway? (true/false)' 'false')"
   set_env "CLAUDE_CODE_ALLOW_OPENAI_ENDPOINT" "$ALLOW"
 fi
@@ -148,6 +153,16 @@ log "wrote settings to .env (secrets are stored there; it is gitignored)."
 # --- 3. build -----------------------------------------------------------------
 COMPOSE_FILES=(-f compose.yaml -f "$OVERRIDE")
 if [ "$DO_BUILD" = "1" ]; then
+  # Fail here rather than deep inside the image build's npm layer when the
+  # version pin is still the .env.example placeholder (not a real npm version).
+  case "$ENGINE" in
+    opencode)    PIN_KEY="OPENCODE_VERSION" ;;
+    claude_code) PIN_KEY="CLAUDE_CODE_VERSION" ;;
+  esac
+  PIN="$(grep -E "^${PIN_KEY}=" "$ENV_FILE" | head -1 | cut -d= -f2-)"
+  if [ -z "$PIN" ] || [ "$PIN" = "0.0.0-pin-me" ]; then
+    die "$ENV_FILE has ${PIN_KEY}=${PIN:-<unset>}; enter a real CLI version (re-run this script or edit .env)."
+  fi
   log "building the $ENGINE agent image (this installs the pinned CLI)..."
   docker compose "${COMPOSE_FILES[@]}" build agent
 else

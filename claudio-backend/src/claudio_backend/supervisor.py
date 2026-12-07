@@ -51,6 +51,10 @@ class Supervisor:
         self.compactor: Compactor | None = None
         self.engine = None
         self.engine_ready = False
+        # Why the last engine start failed (None while healthy). Surfaced via
+        # /version so the UI can show the real reason instead of a bare
+        # "unknown" version that only the container logs explain.
+        self.engine_error: str | None = None
         self.run_manager: RunManager | None = None
         self.notifier: Notifier | None = None
         self.health_service: HealthService | None = None
@@ -91,16 +95,21 @@ class Supervisor:
             # manager drives it through the framework-free RunEngine protocol.
             # Selection is deployment-wide (issue #57); start() validates the
             # selected engine and fails startup clearly if it is unavailable.
-            self.engine = create_engine(
-                self.config,
-                self.db,
-                accountant=self.accountant,
-                session_store=self.session_store,
-                metrics=self.metrics,
-                profile_health=self.model_health,
-            )
-            self.engine.profile_health = self.model_health
-            await self.engine.start()
+            try:
+                self.engine = create_engine(
+                    self.config,
+                    self.db,
+                    accountant=self.accountant,
+                    session_store=self.session_store,
+                    metrics=self.metrics,
+                    profile_health=self.model_health,
+                )
+                self.engine.profile_health = self.model_health
+                await self.engine.start()
+            except Exception as e:  # noqa: BLE001 - recorded for /version, then re-raised
+                self.engine_error = str(e) or e.__class__.__name__
+                raise
+            self.engine_error = None
             self.engine_ready = True
             # Calls that outlive any run (the daemon agent, the config probe)
             # fall back to this recorder so they still land in the ledger.

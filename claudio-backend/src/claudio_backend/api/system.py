@@ -31,6 +31,7 @@ async def version(request: Request) -> dict:
     supervisor = getattr(request.app.state, "supervisor", None)
     engine_id = "adk"
     engine_version = "unknown"
+    engine_error = None
     capabilities: dict = {}
     if supervisor is not None and getattr(supervisor, "engine", None) is not None:
         desc = getattr(supervisor.engine, "descriptor", None)
@@ -38,10 +39,13 @@ async def version(request: Request) -> dict:
             engine_id = desc.id
             engine_version = desc.version
             capabilities = {k: v for k, v in desc.capabilities.__dict__.items()}
+    if supervisor is not None:
+        engine_error = getattr(supervisor, "engine_error", None)
     return {
         "backend": __version__,
         "engine": engine_id,
         "engine_version": engine_version,
+        "engine_error": engine_error,
         "engine_capabilities": capabilities,
         "protocol": 1,
     }

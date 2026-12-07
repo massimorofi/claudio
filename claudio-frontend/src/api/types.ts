@@ -20,6 +20,8 @@ export interface VersionResponse {
   backend: string
   engine: string
   engine_version: string
+  /** Why the engine failed to start (null/absent while healthy). */
+  engine_error?: string | null
   engine_capabilities: Record<string, boolean>
   protocol: number
   openai_agents?: string
