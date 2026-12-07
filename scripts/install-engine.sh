@@ -144,7 +144,7 @@ elif [ "$ENGINE" = "claude_code" ]; then
   CLAUDE_PIN="$(grep -E '^CLAUDE_CODE_VERSION=' "$ENV_FILE" | head -1 | cut -d= -f2-)"
   [ "$CLAUDE_PIN" = "0.0.0-pin-me" ] && CLAUDE_PIN=""
   set_env "CLAUDE_CODE_VERSION" "$(prompt 'Claude Code CLI version to pin' "${CLAUDE_PIN:-2.1.337}")"
-  ALLOW="$(prompt 'Endpoint is Anthropic-compatible / verified gateway? (true/false)' 'false')"
+  ALLOW="$(prompt 'Endpoint is Anthropic-compatible / verified gateway? (true/false)' 'true')"
   set_env "CLAUDE_CODE_ALLOW_OPENAI_ENDPOINT" "$ALLOW"
 fi
 
