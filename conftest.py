@@ -33,15 +33,14 @@ for _entry in _derived_pythonpath():
 # Deleting the stale file is outside this task's writable paths, so it is
 # excluded from collection here instead.
 #
-# claudio-core/tests/test_issue58_{accounting,bench,tier1}.py share basenames
-# with claudio-backend/tests/test_issue58_*.py, and neither tests dir is a
-# package, so a root collection imports both under one module name and pytest
-# aborts with "import file mismatch". The claudio-core copies are meant to run
-# per-package (cd claudio-core && python3 -m pytest tests -q), where this root
-# conftest is not loaded, so they are excluded from root collection here.
+# The duplicate-basename workaround that used to live here (excluding the
+# claudio-core issue-58 copies that clashed with the backend ones) is gone:
+# those files were renamed to *_core.py, and basename uniqueness across
+# pytest collection roots is now enforced repo-wide by
+# claudio-backend/scripts/check_unique_test_basenames.py (guarded by
+# claudio-backend/tests/test_unique_test_basenames.py) instead of a
+# hardcoded ignore list.  Symlink-safe collection is pinned by the pytest
+# config in claudio-backend/pyproject.toml (testpaths + importlib mode).
 collect_ignore = [
     "benchmark/tests/test_probes.py",
-    "claudio-core/tests/test_issue58_accounting.py",
-    "claudio-core/tests/test_issue58_bench.py",
-    "claudio-core/tests/test_issue58_tier1.py",
 ]
