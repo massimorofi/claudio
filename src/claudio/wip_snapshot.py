@@ -131,15 +131,19 @@ def ensure_attempt_branch(cwd: Path | str, branch: str,
 
 
 def snapshot_working_tree(cwd: Path | str, branch: str,
-                          attempt_id: str) -> dict[str, str] | None:
+                          attempt_id: str,
+                          base_ref: str = "main") -> dict[str, str] | None:
     """Commit the attempt's working tree on *branch* as ``wip(<attempt-id>)``.
 
+    *base_ref* is forwarded to :func:`ensure_attempt_branch`, so a snapshot
+    taken before the attempt branch exists still branches from the real
+    base ref — the policy never assumes the base is literally ``main``.
     Returns ``{"message", "sha"}`` when a snapshot was needed, or ``None``
     when the tree was already clean (nothing to recover). A failing git
     operation raises :class:`WipSnapshotError` — the failure path must
     report it, never swallow it.
     """
-    ensure_attempt_branch(cwd, branch)
+    ensure_attempt_branch(cwd, branch, base_ref)
     if not is_working_tree_dirty(cwd):
         return None
     message = wip_commit_message(attempt_id)
@@ -181,17 +185,19 @@ def start_attempt(cwd: Path | str, branch: str, attempt_id: str,
     return AttemptResult("started", attempt_id, branch, recovered_files=files)
 
 
-def fail_attempt(cwd: Path | str, branch: str,
-                 attempt_id: str) -> AttemptResult:
+def fail_attempt(cwd: Path | str, branch: str, attempt_id: str,
+                 base_ref: str = "main") -> AttemptResult:
     """The failure path: snapshot the working tree as ``wip(<attempt-id>)``.
 
     A dirty tree becomes one commit on the attempt branch; a clean tree
-    needs no snapshot. A snapshot that git refuses is reported in ``error``
-    so the caller can surface it — the recovery guarantee must never fail
-    silently.
+    needs no snapshot. *base_ref* is the ref to branch from when the
+    attempt branch does not exist yet (the failure can be noticed before
+    :func:`start_attempt` ever created it). A snapshot that git refuses is
+    reported in ``error`` so the caller can surface it — the recovery
+    guarantee must never fail silently.
     """
     try:
-        commit = snapshot_working_tree(cwd, branch, attempt_id)
+        commit = snapshot_working_tree(cwd, branch, attempt_id, base_ref)
     except WipSnapshotError as exc:
         return AttemptResult("failed", attempt_id, branch, error=str(exc))
     return AttemptResult("failed", attempt_id, branch, commit=commit)
@@ -212,7 +218,7 @@ def run_attempt(cwd: Path | str, branch: str, attempt_id: str,
     try:
         work(Path(cwd))
     except Exception as exc:  # noqa: BLE001 - any failure triggers the snapshot
-        result = fail_attempt(cwd, branch, attempt_id)
+        result = fail_attempt(cwd, branch, attempt_id, base_ref)
         result.error = f"attempt {attempt_id} failed: {exc}"
         return result
     return AttemptResult("succeeded", attempt_id, branch,
