@@ -1,0 +1,9 @@
+{
+  "name": "claudio",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Root test entry point: `npm test -- wip` runs the wip-snapshot runtime tests (the extra npm argument becomes the pytest -k pattern, hyphens normalized to underscores).",
+  "scripts": {
+    "test": "bash -c 'python3 -m pytest src/claudio/tests -k \"${1//-/_}\"' --"
+  }
+}
