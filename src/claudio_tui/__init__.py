@@ -16,6 +16,15 @@ Claudio configuration.
 The schema and the load/save logic live in :mod:`claudio_tui.config_schema`,
 which imports cleanly without ``textual`` installed; the Textual app in
 :mod:`claudio_tui.app` builds on top of it.
+
+A **Docker** tab (``claudio_tui.docker_tab``) lists every engine image
+defined in the repo (ADK, OpenCode, Claude Code, …) with one-line
+descriptions, multi-selects which images to build, shows build progress and
+errors, and persists the selection into the config. The command
+construction and docker-availability probing live in
+:mod:`claudio_tui.docker_build` — importable without ``textual`` and without
+a running Docker daemon; when docker is missing the tab renders the exact
+``docker build`` commands that would run instead of crashing.
 """
 
 __version__ = "0.1.0"

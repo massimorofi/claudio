@@ -37,8 +37,9 @@ from textual.widgets import (
     TabPane,
 )
 
-from . import config_schema
+from . import config_schema, docker_build
 from .config_schema import FieldSpec, build_fields, sections_of
+from .docker_tab import DockerTab
 
 DEFAULT_CONFIG_PATH = Path("config") / "config.yaml"
 
@@ -88,6 +89,11 @@ class ConfigApp(App):
                             with Horizontal(classes="field-row"):
                                 yield Label(spec.label, classes="field-label")
                                 yield self._make_widget(spec)
+            with TabPane("docker", id="tab-docker"):
+                yield DockerTab(
+                    self.config_path,
+                    selected=docker_build.load_selection(self._base),
+                )
         with Horizontal(id="savebar"):
             yield Button("Save config", id="save-button", variant="success")
             yield Static("", id="status")
@@ -203,8 +209,13 @@ class ConfigApp(App):
         self.action_save()
 
     def activate_tab(self, section: str) -> None:
-        """Open the tab for a top-level section (e.g. ``"engine"``)."""
+        """Open the tab for a top-level section (e.g. ``"engine"``) or ``"docker"``."""
         self.query_one("#config-tabs", TabbedContent).active = f"tab-{section}"
+
+    @property
+    def docker_tab(self) -> DockerTab:
+        """The engine-image build tab."""
+        return self.query_one(DockerTab)
 
 
 def main(argv: list[str] | None = None) -> None:

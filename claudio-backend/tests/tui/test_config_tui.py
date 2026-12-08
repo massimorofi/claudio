@@ -264,7 +264,8 @@ def test_pilot_config_tabs_render_every_section(tmp_path):
         async with app.run_test() as pilot:
             tabs = app.query_one("#config-tabs", TabbedContent)
             tab_ids = [pane.id for pane in tabs.query(TabPane)]
-            assert tab_ids == [f"tab-{s}" for s in expected_sections]
+            # One tab per config section, plus the engine-image Docker tab.
+            assert tab_ids == [f"tab-{s}" for s in expected_sections] + ["tab-docker"]
             # The engine tab renders its enumerated selects.
             app.activate_tab("engine")
             await pilot.pause()
