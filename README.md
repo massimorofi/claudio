@@ -243,6 +243,33 @@ a Telegram message. See
 [claudio-gateway/README.md](./claudio-gateway/README.md) and
 [telegram.md](./claudio-gateway/docs/telegram.md).
 
+### F. Configure everything from the terminal (TUI)
+
+The **configuration TUI** (`claudio_tui`) is a tabbed terminal form for every
+`config.yaml` variable — engines, modes, providers and flags are dropdowns,
+not free text — plus a **docker** tab that builds the engine images.
+
+```bash
+# 1. Install the TUI dependency (Textual)
+python3 -m pip install -r requirements-tui.txt
+
+# 2. Launch it against the backend config file
+PYTHONPATH=src:claudio-core/src:claudio-backend/src \
+  python3 -m claudio_tui --config claudio-backend/config/config.yaml
+```
+
+Inside the TUI: pick a tab (one per config section), choose values from the
+dropdowns / checklists, then press **Ctrl+S** or **Save config** — the file is
+validated against the real config model and written atomically, so a bad
+value is refused and your existing config is never touched. On the **docker**
+tab, tick the engine images to build (ADK / OpenCode / Claude Code), then
+**Build selected images** runs the exact `docker build` commands (if Docker
+is unavailable it prints them instead of failing). Restart the backend to
+apply saved changes.
+
+Every tab and every option is explained in plain language in
+[docs/tui.md](./docs/tui.md).
+
 ---
 
 ## Components
@@ -272,6 +299,7 @@ Architecture guarantees: [doc/architecture.md](./doc/architecture.md)
 | [configuration.md](./doc/configuration.md) | Single source for all config (env, yaml, secrets, engine, restart semantics) |
 | [skills.md](./doc/skills.md) | Skills directory, workspace paths, refresh workflow, authoring |
 | [docker.md](./doc/docker.md) | Docker operational runbook |
+| [docs/tui.md](./docs/tui.md) | Configuration TUI: plain-language guide to every tab and option |
 | [claudio-gateway/README.md](./claudio-gateway/README.md) | Optional Telegram gateway: setup, delivery semantics, operations |
 
 

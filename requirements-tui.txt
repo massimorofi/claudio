@@ -1,0 +1,6 @@
+# Dependencies for the Claudio configuration terminal UI (src/claudio_tui).
+# Install with: python3 -m pip install -r requirements-tui.txt
+#
+# The UI tests skip themselves (pytest.importorskip("textual")) when this is
+# not installed; nothing in the test suite installs it automatically.
+textual>=8.0
