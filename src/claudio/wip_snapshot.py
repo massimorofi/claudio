@@ -1,0 +1,219 @@
+"""Runtime: snapshot the attempt working tree as a ``wip`` commit on failure.
+
+Issue #323. When an attempt fails mid-flight, everything the executor had
+already discovered and written lives only in the working tree — and the next
+attempt starts from the base ref and redoes that discovery from scratch.
+The runtime closes this gap in *code* (not prompt text): on the failure path
+it commits the attempt's dirty working tree to the attempt branch with the
+deterministic message ``wip(<attempt-id>)``, so the next attempt that starts
+on that branch finds the prior state in its working tree.
+
+The two runtime entry points mirror the attempt lifecycle:
+
+* :func:`start_attempt` — make the attempt branch current (creating it from
+  the base ref on first use). Because the previous attempt's ``wip`` commit
+  is on the branch, the working tree now contains the prior files.
+* :func:`fail_attempt` — the failure path: snapshot the working tree as a
+  ``wip(<attempt-id>)`` commit on the attempt branch. A clean tree needs no
+  snapshot; a snapshot that itself fails is reported, never swallowed.
+
+:func:`run_attempt` drives one attempt end to end: start, run the caller's
+work callable, and on any exception take the failure path. The success path
+deliberately does *not* snapshot — committing finished work is the
+completion gate's job (see ``claudio.commit_discipline``), not this module's.
+
+Like the sibling runtime modules this is vendor-free: git is driven through
+``subprocess`` so the policy is testable against real scratch repositories,
+and the committer identity is passed on the command line so the policy never
+depends on the container's git config.
+"""
+from __future__ import annotations
+
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+__all__ = [
+    "WipSnapshotError",
+    "wip_commit_message",
+    "working_tree_status",
+    "is_working_tree_dirty",
+    "current_branch",
+    "wip_commits",
+    "ensure_attempt_branch",
+    "snapshot_working_tree",
+    "AttemptResult",
+    "start_attempt",
+    "fail_attempt",
+    "run_attempt",
+]
+
+
+class WipSnapshotError(RuntimeError):
+    """A git operation the wip-snapshot policy depends on failed."""
+
+
+#: Committer identity the runtime uses for wip snapshots. The container git
+#: config may carry none, and the failure path must not depend on it.
+COMMIT_CONFIG = (
+    "user.name=Claudio Executor",
+    "user.email=executor@claudio.local",
+    "commit.gpgsign=false",
+)
+
+
+def _git(cwd: Path | str, *args: str) -> str:
+    """Run one git command in *cwd* and return trimmed stdout."""
+    proc = subprocess.run(
+        ["git", "-C", str(cwd), *args],
+        capture_output=True, text=True, check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise WipSnapshotError(f"git {' '.join(args)} failed: {detail}")
+    return proc.stdout.strip()
+
+
+# ---------------------------------------------------------------------------
+# Deterministic naming and tree inspection
+# ---------------------------------------------------------------------------
+
+def wip_commit_message(attempt_id: str) -> str:
+    """The deterministic snapshot message: ``wip(<attempt-id>)``.
+
+    Same input -> same message, so the next attempt (and any tooling) can
+    match the snapshot it is recovering from.
+    """
+    return f"wip({attempt_id})"
+
+
+def working_tree_status(cwd: Path | str) -> str:
+    """Porcelain status of the attempt working tree ("" when clean)."""
+    return _git(cwd, "status", "--porcelain")
+
+
+def is_working_tree_dirty(cwd: Path | str) -> bool:
+    """True when the attempt working tree has uncommitted changes."""
+    return working_tree_status(cwd) != ""
+
+
+def current_branch(cwd: Path | str) -> str:
+    """Name of the branch currently checked out in *cwd*."""
+    return _git(cwd, "rev-parse", "--abbrev-ref", "HEAD")
+
+
+def wip_commits(cwd: Path | str, branch: str) -> list[str]:
+    """Subjects of the ``wip(...)`` commits on *branch*, oldest first."""
+    subjects = _git(cwd, "log", "--format=%s", branch)
+    return [s for s in subjects.splitlines() if s.startswith("wip(")]
+
+
+# ---------------------------------------------------------------------------
+# The attempt branch
+# ---------------------------------------------------------------------------
+
+def ensure_attempt_branch(cwd: Path | str, branch: str,
+                          base_ref: str = "main") -> str:
+    """Make *branch* the current branch, creating it from *base_ref* when it
+    does not exist yet.
+
+    Returns "created" or "checked-out" so callers can tell a first attempt
+    from a recovery attempt.
+    """
+    exists = _git(cwd, "branch", "--list", branch) != ""
+    if not exists:
+        _git(cwd, "checkout", "-q", "-b", branch, base_ref)
+        return "created"
+    if current_branch(cwd) != branch:
+        _git(cwd, "checkout", "-q", branch)
+    return "checked-out"
+
+
+def snapshot_working_tree(cwd: Path | str, branch: str,
+                          attempt_id: str) -> dict[str, str] | None:
+    """Commit the attempt's working tree on *branch* as ``wip(<attempt-id>)``.
+
+    Returns ``{"message", "sha"}`` when a snapshot was needed, or ``None``
+    when the tree was already clean (nothing to recover). A failing git
+    operation raises :class:`WipSnapshotError` — the failure path must
+    report it, never swallow it.
+    """
+    ensure_attempt_branch(cwd, branch)
+    if not is_working_tree_dirty(cwd):
+        return None
+    message = wip_commit_message(attempt_id)
+    config_args: list[str] = []
+    for item in COMMIT_CONFIG:
+        config_args += ["-c", item]
+    _git(cwd, "add", "-A")
+    _git(cwd, *config_args, "commit", "-q", "-m", message)
+    return {"message": message, "sha": _git(cwd, "rev-parse", "HEAD")}
+
+
+# ---------------------------------------------------------------------------
+# Attempt lifecycle
+# ---------------------------------------------------------------------------
+
+@dataclass
+class AttemptResult:
+    """Result of driving one attempt through the runtime."""
+
+    status: str  # started | succeeded | failed
+    attempt_id: str
+    branch: str
+    commit: dict[str, str] | None = None
+    recovered_files: list[str] = field(default_factory=list)
+    error: str = ""
+
+
+def start_attempt(cwd: Path | str, branch: str, attempt_id: str,
+                  base_ref: str = "main") -> AttemptResult:
+    """Begin an attempt on *branch*.
+
+    When a previous attempt failed it left a ``wip`` commit on this branch,
+    so checking the branch out puts the prior files back into the working
+    tree — the next attempt starts from the prior state instead of redoing
+    discovery from scratch.
+    """
+    ensure_attempt_branch(cwd, branch, base_ref)
+    files = _git(cwd, "ls-files").splitlines()
+    return AttemptResult("started", attempt_id, branch, recovered_files=files)
+
+
+def fail_attempt(cwd: Path | str, branch: str,
+                 attempt_id: str) -> AttemptResult:
+    """The failure path: snapshot the working tree as ``wip(<attempt-id>)``.
+
+    A dirty tree becomes one commit on the attempt branch; a clean tree
+    needs no snapshot. A snapshot that git refuses is reported in ``error``
+    so the caller can surface it — the recovery guarantee must never fail
+    silently.
+    """
+    try:
+        commit = snapshot_working_tree(cwd, branch, attempt_id)
+    except WipSnapshotError as exc:
+        return AttemptResult("failed", attempt_id, branch, error=str(exc))
+    return AttemptResult("failed", attempt_id, branch, commit=commit)
+
+
+def run_attempt(cwd: Path | str, branch: str, attempt_id: str,
+                work: Callable[[Path], Any],
+                base_ref: str = "main") -> AttemptResult:
+    """Drive one attempt: start on the branch, run *work*, snapshot on failure.
+
+    *work* receives the attempt working tree path. If it raises, the runtime
+    takes the failure path (:func:`fail_attempt`) and reports the exception
+    in ``error``; the snapshot commit is reported in ``commit``. If *work*
+    returns, the attempt succeeded and no wip snapshot is made — committing
+    finished work belongs to the completion gate, not to this policy.
+    """
+    started = start_attempt(cwd, branch, attempt_id, base_ref)
+    try:
+        work(Path(cwd))
+    except Exception as exc:  # noqa: BLE001 - any failure triggers the snapshot
+        result = fail_attempt(cwd, branch, attempt_id)
+        result.error = f"attempt {attempt_id} failed: {exc}"
+        return result
+    return AttemptResult("succeeded", attempt_id, branch,
+                         recovered_files=started.recovered_files)
