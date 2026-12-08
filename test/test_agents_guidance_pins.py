@@ -14,7 +14,7 @@ lesson:
 - issue #321 — a HEAD failure is not proof an endpoint is down
 - issue #320 — verify the install chain instead of aborting on EBADENGINE
 
-Run:  pytest tests/test_agents_guidance_pins.py -q
+Run:  pytest test/test_agents_guidance_pins.py -q
 """
 from __future__ import annotations
 
@@ -47,11 +47,11 @@ RULE_HEADINGS = {
 
 
 def _ancestor_dirs() -> list[Path]:
-    """Ancestor dirs of the test file, via both the symlinked and real paths.
+    """Ancestor dirs of the test file, via both the invocation and real paths.
 
-    ``tests`` is a symlink into ``claudio-backend/tests`` while ``AGENTS.md``
-    lives at the workspace root, so the unresolved path must also be
-    considered.
+    ``AGENTS.md`` lives at the workspace root; the unresolved and resolved
+    paths are both considered so the lookup works however pytest is
+    invoked.
     """
     dirs: list[Path] = []
     for base in (Path(__file__).parent, Path(__file__).resolve().parent):
