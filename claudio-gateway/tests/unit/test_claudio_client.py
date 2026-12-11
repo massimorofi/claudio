@@ -147,6 +147,16 @@ class EndpointContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(record.headers["authorization"], f"Bearer {TOKEN}")
         await api.aclose()
 
+    async def test_create_session_unwraps_nested_session_body(self) -> None:
+        # The real backend answers POST /sessions with {"session": {...}}.
+        api, _ = make_client({
+            ("POST", API + "/sessions"): json_response(
+                {"session": {"id": "s-nested"}, "profile_key": "default"})
+        })
+        ref = await api.create_session(ConversationKey("telegram", "bot", "42"))
+        self.assertEqual(ref.session_id, "s-nested")
+        await api.aclose()
+
     async def test_resume_session_path(self) -> None:
         api, transport = make_client({("GET", API + "/sessions/s-9"): json_response({"session_id": "s-9"})})
         ref = await api.resume_session(None, "s-9")

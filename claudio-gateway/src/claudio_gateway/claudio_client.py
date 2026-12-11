@@ -729,6 +729,14 @@ def _first_id(
             value = body.get(key)
             if isinstance(value, (str, int)) and str(value).strip():
                 return str(value)
+        # Some Claudio endpoints wrap the resource: POST /sessions answers
+        # with {"session": {...}} rather than a flat id field.
+        for wrapper in ("session", "run"):
+            inner = body.get(wrapper)
+            if isinstance(inner, Mapping):
+                nested = _first_id(inner, keys=keys)
+                if nested:
+                    return nested
     return default
 
 
