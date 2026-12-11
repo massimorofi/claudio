@@ -530,7 +530,21 @@ class MessageRouter:
         )
         run_id = str(getattr(run, "run_id", "") or "") or None
 
+        # submit_chat returns as soon as the run has started, so the run
+        # record does not carry the answer yet. Drive the run to a terminal
+        # state first (when the client can); a client without the capability
+        # falls through to reading whatever the record already holds.
+        waiter = getattr(self.claudio, "resume_run", None)
+        if run_id and waiter is not None:
+            try:
+                await waiter(run_id)
+            except Exception:  # noqa: BLE001 - a dropped stream must not lose the ack
+                pass
         answer = await self._final_text(run)
+        if run_id:
+            # The run reached a terminal state here (or the read failed); in
+            # both cases there is nothing for a restart to resume.
+            self.store.clear_run_cursor(run_id)
         outbound: tuple[OutboundMessage, ...] = ()
         recorded: PendingInteraction | None = None
         if answer:
@@ -585,6 +599,25 @@ class MessageRouter:
                 value = record.get(key)
                 if isinstance(value, str) and value.strip():
                     return value.strip()
+            # Claudio's run record carries the answer inside the terminal
+            # event's payload (``run_completed`` -> ``final_output``), not as
+            # a top-level field.
+            events = record.get("events")
+            if isinstance(events, (list, tuple)):
+                for event in reversed(list(events)):
+                    if not isinstance(event, Mapping):
+                        continue
+                    if str(event.get("event") or event.get("type") or "") != "run_completed":
+                        continue
+                    data = event.get("data")
+                    if isinstance(data, str) and data.strip():
+                        return data.strip()
+                    if isinstance(data, Mapping):
+                        for key in ("final_output", "final_text", "output_text", "answer", "text"):
+                            value = data.get(key)
+                            if isinstance(value, str) and value.strip():
+                                return value.strip()
+                    break
         return None
 
 

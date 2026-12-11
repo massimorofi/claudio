@@ -166,6 +166,60 @@ class RoutingIdempotencyContractTest(unittest.IsolatedAsyncioTestCase):
         run = await self.router.active_run(inbound().conversation)
         self.assertEqual(getattr(run, "run_id"), "run-9")
 
+    # -- final answer extraction --------------------------------------------
+    async def test_answer_is_read_from_the_run_completed_event_payload(self) -> None:
+        """The real Claudio run record has no top-level final-text field.
+
+        ``GET /chat/runs/{id}`` answers with ``events`` and the answer lives in
+        the ``run_completed`` event's ``final_output`` payload; the router must
+        find it there or the reply is silently dropped.
+        """
+
+        async def get_run(run_id: str):
+            return {
+                "run_id": run_id,
+                "state": "completed",
+                "events": [
+                    {"event": "run_started", "data": {"run_id": run_id}},
+                    {"event": "token", "data": {"text": "partial"}},
+                    {"event": "run_completed", "data": {"final_output": "The real answer."}},
+                ],
+            }
+
+        self.client.get_run = get_run
+        await self.router.handle_inbound(
+            inbound(text="hi", event_id="evt-events", sender_id="user-1")
+        )
+        self.assertIn("The real answer.", self.adapter.texts)
+
+    async def test_router_drives_the_run_to_completion_before_reading_it(self) -> None:
+        """submit_chat returns at run_started; the answer only exists after
+        the run reaches a terminal state, so the router must wait for it."""
+        order: list[str] = []
+
+        async def resume_run(run_id: str):
+            order.append("resume")
+
+            class _Outcome:
+                text = ""
+
+            return _Outcome()
+
+        original_get_run = self.client.get_run
+
+        async def get_run(run_id: str):
+            order.append("get_run")
+            return await original_get_run(run_id)
+
+        self.client.resume_run = resume_run
+        self.client.get_run = get_run
+        routed = await self.router.handle_inbound(
+            inbound(text="hi", event_id="evt-wait", sender_id="user-1")
+        )
+        self.assertEqual(order, ["resume", "get_run"])
+        # The fake's run record carries the answer once read after the wait.
+        self.assertIn(self.client.final_text, self.adapter.texts)
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()
