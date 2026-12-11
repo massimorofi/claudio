@@ -343,6 +343,29 @@ def test_claude_code_gate_allows_via_env_despite_config_pinning(tmp_path, monkey
     asyncio.run(eng.start())  # env wins over the pinned config field
 
 
+def test_claude_code_env_forwards_clams_control_plane_vars(tmp_path, monkeypatch):
+    # The clams-control-plane skill documents $CLAMS_API_URL/$CLAMS_API_TOKEN;
+    # the CLI child env is a minimal allowlist, so these must be forwarded
+    # explicitly or the skill's curl sends an empty bearer.
+    monkeypatch.setenv("CLAMS_API_URL", "http://api:8200")
+    monkeypatch.setenv("CLAMS_API_TOKEN", "tok-123")
+    monkeypatch.setenv("SOME_OTHER_SECRET", "nope")
+    eng = _claude_engine(tmp_path, "print('1.0')")
+    env = eng._env()
+    assert env["CLAMS_API_URL"] == "http://api:8200"
+    assert env["CLAMS_API_TOKEN"] == "tok-123"
+    assert "SOME_OTHER_SECRET" not in env  # allowlist, not wholesale inheritance
+
+
+def test_claude_code_env_omits_unset_clams_vars(tmp_path, monkeypatch):
+    monkeypatch.delenv("CLAMS_API_URL", raising=False)
+    monkeypatch.delenv("CLAMS_API_TOKEN", raising=False)
+    eng = _claude_engine(tmp_path, "print('1.0')")
+    env = eng._env()
+    assert "CLAMS_API_URL" not in env
+    assert "CLAMS_API_TOKEN" not in env
+
+
 def test_claude_code_argv_includes_verbose(tmp_path):
     # Regression: `claude -p --output-format stream-json` REQUIRES --verbose;
     # without it the CLI exits 1 with empty stdout and the chat shows

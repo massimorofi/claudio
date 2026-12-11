@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -53,6 +54,13 @@ TODO_TOOL_ENV = {
     "CLAUDE_CODE_ENABLE_TODO_TOOLS": "1",
     "CLAUDE_CODE_ENABLE_TASKS": "0",
 }
+
+# The claude_code engine deliberately starts the CLI from a minimal
+# environment (see process.build_env), so anything a skill documents as its
+# contract must be forwarded explicitly. The clams-control-plane skill reads
+# $CLAMS_API_URL / $CLAMS_API_TOKEN from the shell; under the adk engine the
+# tool shell inherited the full container env, under this engine it does not.
+PASSTHROUGH_ENV = ("CLAMS_API_URL", "CLAMS_API_TOKEN")
 
 # Local models skip the todo list for tasks they deem trivial; only a
 # mandatory phrasing reliably produces plan updates. (issue #57)
@@ -276,6 +284,10 @@ class ClaudeCodeEngine:
             extra["ANTHROPIC_MODEL"] = model
             extra["ANTHROPIC_SMALL_FAST_MODEL"] = model
         extra.update(TODO_TOOL_ENV)
+        for name in PASSTHROUGH_ENV:
+            value = os.environ.get(name)
+            if value:
+                extra[name] = value
         return proc.build_env(
             base={"HOME": str(self._config_dir()), "CLAUDE_CONFIG_DIR": str(self._config_dir())},
             extra=extra,
