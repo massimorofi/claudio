@@ -59,10 +59,19 @@ def create_engine(
             config=config, db=db, session_store=session_store, metrics=metrics,
             accountant=accountant, profile_health=profile_health,
         ))
+    if selected in ("qwen_code", "qwen"):
+        # Canonical id 'qwen_code' (underscore, consistent with claude_code);
+        # 'qwen' is accepted as the short alias.
+        from .qwen_code import QwenCodeEngine
+
+        return QwenCodeEngine(EngineContext(
+            config=config, db=db, session_store=session_store, metrics=metrics,
+            accountant=accountant, profile_health=profile_health,
+        ))
     raise EngineError(
         "unknown_engine",
         f"Unknown engine {selected!r}; this build provides 'adk', 'opencode', "
-        "'claude_code'.",
+        "'claude_code', 'qwen_code'.",
         retryable=False,
     )
 
