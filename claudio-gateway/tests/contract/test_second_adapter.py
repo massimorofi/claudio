@@ -228,6 +228,9 @@ class PlatformNeutralityTest(unittest.TestCase):
             "typing",
             "datetime",
             "ast",
+            "asyncio",
+            "logging",
+            "time",
         }
         for name in ("router.py", "interactions.py"):
             for imported in self._imports(self.CORE / name):

@@ -30,6 +30,9 @@ Nothing in this module imports a chat-platform SDK.
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import time
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
@@ -60,6 +63,12 @@ __all__ = [
     "MessageRouter",
     "parse_command",
 ]
+
+log = logging.getLogger(__name__)
+
+# Run states that mean "this run will not produce more output".  The live API
+# spells the field ``state``; test fakes spell it ``status``; accept both.
+TERMINAL_RUN_STATES = frozenset({"completed", "failed", "cancelled"})
 
 
 class RouteAction(str, Enum):
@@ -224,6 +233,10 @@ class MessageRouter:
         self._ui_link_template = ui_link_template
         self._clarification_detector = clarification_detector or question_marker
         self._approval_ttl = approval_ttl_seconds
+        # Bounded wait used when the SSE follow ends before the run does (see
+        # ``_await_terminal``).  Instance attributes so tests can shrink them.
+        self.terminal_timeout_s = 300.0
+        self.terminal_poll_s = 5.0
         self._adapters: dict[tuple[str, str], PlatformAdapter] = {}
         for adapter in adapters or ():
             self.register_adapter(adapter)
@@ -535,12 +548,33 @@ class MessageRouter:
         # state first (when the client can); a client without the capability
         # falls through to reading whatever the record already holds.
         waiter = getattr(self.claudio, "resume_run", None)
+        record: Mapping[str, Any] | None = None
         if run_id and waiter is not None:
+            outcome: Any = None
             try:
-                await waiter(run_id)
-            except Exception:  # noqa: BLE001 - a dropped stream must not lose the ack
-                pass
-        answer = await self._final_text(run)
+                outcome = await waiter(run_id)
+            except Exception as exc:  # noqa: BLE001 - a dropped stream must not lose the ack
+                log.warning(
+                    "run %s: following the stream failed (%s); polling the run record",
+                    run_id,
+                    exc,
+                )
+            status = str(getattr(outcome, "status", "") or "")
+            if outcome is None or status not in TERMINAL_RUN_STATES:
+                if outcome is not None:
+                    log.warning(
+                        "run %s: the stream ended before the run completed (status %s);"
+                        " polling the run record",
+                        run_id,
+                        status or "unknown",
+                    )
+                record = await self._await_terminal(run_id)
+        answer = await self._final_text(run, record=record)
+        if run_id and not answer:
+            log.warning(
+                "run %s: no final text could be retrieved; nothing will be delivered",
+                run_id,
+            )
         if run_id:
             # The run reached a terminal state here (or the read failed); in
             # both cases there is nothing for a restart to resume.
@@ -574,13 +608,50 @@ class MessageRouter:
             pending=recorded,
         )
 
-    async def _final_text(self, run: Any) -> str | None:
+    async def _await_terminal(self, run_id: str) -> Mapping[str, Any] | None:
+        """Poll the run record until it reports a terminal state.
+
+        The SSE follow can end early — a read timeout on a quiet stretch of
+        the stream, a proxy dropping the connection — while the run keeps
+        executing on the server.  Rather than lose the answer silently, give
+        the record a bounded chance to reach a terminal state and return it
+        (the caller feeds it straight to :meth:`_final_text`).  ``None`` means
+        the deadline passed or the client cannot read run records.
+        """
+        reader = getattr(self.claudio, "get_run", None)
+        if reader is None:
+            return None
+        deadline = time.monotonic() + self.terminal_timeout_s
+        while True:
+            try:
+                record = await reader(run_id)
+            except Exception as exc:  # noqa: BLE001 - keep polling; the run may still land
+                log.debug("run %s: record read failed while polling: %s", run_id, exc)
+                record = None
+            if isinstance(record, Mapping):
+                state = str(record.get("state") or record.get("status") or "")
+                if state in TERMINAL_RUN_STATES:
+                    return record
+            if time.monotonic() >= deadline:
+                log.warning(
+                    "run %s: still not terminal after %.0fs of polling",
+                    run_id,
+                    self.terminal_timeout_s,
+                )
+                return None
+            await asyncio.sleep(self.terminal_poll_s)
+
+    async def _final_text(
+        self, run: Any, *, record: Mapping[str, Any] | None = None
+    ) -> str | None:
         """Best-effort final assistant text for a finished run.
 
         Claudio returns the answer through the run, so the router reads it from
         the run reference when it carries one and otherwise asks Claudio for the
         run record.  A client that exposes neither simply yields no text: the
         answer then reaches the chat through the streaming path instead.
+        ``record`` may be a run record already fetched by ``_await_terminal``,
+        so the terminal check and the answer read share one round trip.
         """
         for attribute in ("final_text", "answer", "text", "output_text"):
             value = getattr(run, attribute, None)
@@ -588,12 +659,13 @@ class MessageRouter:
                 return value.strip()
         reader = getattr(self.claudio, "get_run", None)
         run_id = str(getattr(run, "run_id", "") or "")
-        if reader is None or not run_id:
-            return None
-        try:
-            record = await reader(run_id)
-        except Exception:  # noqa: BLE001 - a missing run must not lose the ack
-            return None
+        if record is None:
+            if reader is None or not run_id:
+                return None
+            try:
+                record = await reader(run_id)
+            except Exception:  # noqa: BLE001 - a missing run must not lose the ack
+                return None
         if isinstance(record, Mapping):
             for key in ("final_text", "output_text", "answer", "text", "response"):
                 value = record.get(key)

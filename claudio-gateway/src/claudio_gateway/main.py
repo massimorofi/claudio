@@ -369,7 +369,7 @@ class GatewayService:
             try:
                 await self.handle_message(message, adapter=adapter)
             except Exception:
-                service_log.debug("failed to handle an inbound event", exc_info=True)
+                service_log.warning("failed to handle an inbound event", exc_info=True)
 
     async def handle_message(
         self, message: InboundMessage, *, adapter: PlatformAdapter | None = None
@@ -548,7 +548,7 @@ class GatewayService:
         try:
             run = await active_run(session_id)
         except Exception:
-            service_log.debug("active_run lookup failed", exc_info=True)
+            service_log.warning("active_run lookup failed", exc_info=True)
             return None
         if run is None:
             return None

@@ -220,6 +220,68 @@ class RoutingIdempotencyContractTest(unittest.IsolatedAsyncioTestCase):
         # The fake's run record carries the answer once read after the wait.
         self.assertIn(self.client.final_text, self.adapter.texts)
 
+    async def test_dropped_stream_polls_the_run_until_it_completes(self) -> None:
+        """A stream that ends before the run must not lose the answer.
+
+        The httpx read timeout can fire on a quiet stretch of the SSE follow
+        while the run keeps executing; the client then reports the run as
+        non-terminal.  The router must poll ``get_run`` until the record goes
+        terminal and still deliver the answer.
+        """
+
+        async def resume_run(run_id: str):
+            class _Outcome:
+                status = "incomplete"
+                text = ""
+
+            return _Outcome()
+
+        reads = {"n": 0}
+
+        async def get_run(run_id: str):
+            reads["n"] += 1
+            if reads["n"] == 1:
+                return {"run_id": run_id, "state": "running", "events": []}
+            return {
+                "run_id": run_id,
+                "state": "completed",
+                "events": [
+                    {"event": "run_completed", "data": {"final_output": "Late but delivered."}},
+                ],
+            }
+
+        self.client.resume_run = resume_run
+        self.client.get_run = get_run
+        self.router.terminal_poll_s = 0.01
+        await self.router.handle_inbound(
+            inbound(text="hi", event_id="evt-poll", sender_id="user-1")
+        )
+        self.assertGreaterEqual(reads["n"], 2)
+        self.assertIn("Late but delivered.", self.adapter.texts)
+
+    async def test_resume_run_raising_still_polls_and_delivers(self) -> None:
+        """Even a client whose follow raises is followed by record polling."""
+
+        async def resume_run(run_id: str):
+            raise RuntimeError("stream dropped")
+
+        async def get_run(run_id: str):
+            return {
+                "run_id": run_id,
+                "state": "completed",
+                "events": [
+                    {"event": "run_completed", "data": {"final_output": "Recovered."}},
+                ],
+            }
+
+        self.client.resume_run = resume_run
+        self.client.get_run = get_run
+        self.router.terminal_poll_s = 0.01
+        await self.router.handle_inbound(
+            inbound(text="hi", event_id="evt-raise", sender_id="user-1")
+        )
+        self.assertIn("Recovered.", self.adapter.texts)
+
 
 if __name__ == "__main__":  # pragma: no cover
     unittest.main()

@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import time
 from dataclasses import dataclass
@@ -65,6 +66,9 @@ __all__ = [
     "TelegramAdapter",
     "TelegramAdapterSettings",
 ]
+
+# Named to match the logger ``main.GATEWAY_LOGGERS`` already configures.
+log = logging.getLogger("claudio_gateway.adapter")
 
 
 class OffsetStore(Protocol):
@@ -247,12 +251,14 @@ class TelegramAdapter:
         while not self._stopping:
             try:
                 processed = await self.poll_once()
-            except TelegramError:
+            except TelegramError as exc:
+                log.warning("getUpdates cycle failed: %s", exc)
                 processed = 0
                 await self._sleep(self._settings.idle_backoff)
             except asyncio.CancelledError:
                 raise
             except Exception:  # pragma: no cover - transport/OS level hiccup
+                log.exception("getUpdates cycle crashed unexpectedly")
                 processed = 0
                 await self._sleep(self._settings.idle_backoff)
             if processed == 0 and not self._stopping:
