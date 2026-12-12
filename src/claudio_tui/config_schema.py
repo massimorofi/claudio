@@ -50,8 +50,13 @@ from claudio_core.tools.registry import ALL_TOOL_NAMES
 #: ``field_validator`` allowed sets in ``claudio_core.settings`` and the
 #: documented engine/mode/provider options.
 ENUM_CHOICES: dict[str, list[str]] = {
-    # Engines (issue #57): EngineConfig._validate_kind.
-    "engine.kind": ["adk", "opencode", "claude_code"],
+    # Engines (issue #57): EngineConfig._validate_kind, plus "qwen_code" — the
+    # canonical Qwen Code id registered in the backend factory (which also
+    # accepts the "qwen" short alias). NOTE: claudio_core.settings'
+    # EngineConfig._validate_kind does not list qwen_code yet, so saving a
+    # qwen_code selection through save_config is rejected until that
+    # allow-list (outside this module) is updated to match.
+    "engine.kind": ["adk", "opencode", "claude_code", "qwen_code"],
     # Modes.
     "engine.opencode.server_mode": ["standalone", "server"],
     "engine.claude_code.permission_mode": ["default", "acceptEdits", "plan"],
