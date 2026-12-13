@@ -34,6 +34,7 @@ import asyncio
 import json
 import logging
 import random
+import shlex
 import time
 import uuid
 from collections import deque
@@ -64,7 +65,28 @@ from ..errors import ApiError
 from ..model_health import profile_name_for_role
 from ..paths import resolve_workspace_dir
 
+# Attempt-runtime policies: the three runtime modules under ``src/claudio``
+# (exit-127 command blocker, commit discipline, wip snapshot) are wired into
+# the attempt flow below, so every production attempt records environment
+# blockers, enforces commit discipline on the completion path and snapshots
+# the working tree on the failure path — not only in the modules' own unit
+# tests. The import is defensive so a deployment that does not carry the
+# runtime package on its path still starts; the policies then log their
+# absence once instead of silently vanishing.
+try:
+    from claudio import command_blocker as _command_blocker
+    from claudio import commit_discipline as _commit_discipline
+    from claudio import wip_snapshot as _wip_snapshot
+except ImportError:  # pragma: no cover - deployment without the runtime package
+    _command_blocker = None
+    _commit_discipline = None
+    _wip_snapshot = None
+
 logger = logging.getLogger(__name__)
+
+# Set once when the runtime-policy modules turn out to be unavailable, so the
+# warning rides the log exactly once per process instead of once per attempt.
+_POLICY_IMPORT_WARNED = False
 
 RING_BUFFER_SIZE = 2000
 
@@ -283,6 +305,18 @@ class RunRecord:
     # the ledger buffer is still live, i.e. before the flush detaches it.
     by_purpose: list = field(default_factory=list)
     purpose_reconcile: dict = field(default_factory=dict)
+    # Attempt-runtime policy state (claudio.command_blocker /
+    # commit_discipline / wip_snapshot). ``environment_blockers`` collects the
+    # explicit exit-127 blocker texts observed during this attempt;
+    # ``commit_discipline`` records the commit the completion path made (or
+    # the error it hit) and ``wip_snapshot`` the ``wip(<attempt-id>)`` snapshot
+    # the failure path made — each ``{"branch", "commit"}`` or ``{"error"}``.
+    environment_blockers: list[str] = field(default_factory=list)
+    commit_discipline: dict[str, Any] | None = None
+    wip_snapshot: dict[str, Any] | None = None
+    # call_id -> argv of in-flight ``run_command`` calls, so the matching
+    # tool_result can name the missing binary in the blocker message.
+    pending_command_argv: dict = field(default_factory=dict)
 
 
 class RunManager:
@@ -1436,7 +1470,7 @@ class RunManager:
                     },
                 )
                 await asyncio.sleep(_backoff_seconds(attempt))
-                request = self._build_request(record, CONTINUE_PROMPT, None)
+                request = self._build_request(record, self._retry_prompt(record), None)
                 continue
             if not used_fallback and fallback:
                 used_fallback = True
@@ -1448,7 +1482,7 @@ class RunManager:
                     },
                 )
                 request = self._build_request(
-                    record, CONTINUE_PROMPT, None, model_override=fallback
+                    record, self._retry_prompt(record), None, model_override=fallback
                 )
                 continue
             # Approval-off mode means "find a way, no matter how long it
@@ -1664,7 +1698,7 @@ class RunManager:
                 await asyncio.sleep(_backoff_seconds(attempt))
                 # A resumed retry continues the conversation with a continue
                 # prompt rather than re-answering the old approval.
-                request = self._build_request(record, CONTINUE_PROMPT, None)
+                request = self._build_request(record, self._retry_prompt(record), None)
                 state = None
                 continue
             if not used_fallback and fallback:
@@ -1677,7 +1711,7 @@ class RunManager:
                     },
                 )
                 request = self._build_request(
-                    record, CONTINUE_PROMPT, None, model_override=fallback
+                    record, self._retry_prompt(record), None, model_override=fallback
                 )
                 state = None
                 continue
@@ -1799,6 +1833,8 @@ class RunManager:
             # workflow panel and tool cards are empty after a view remount.
             self._mirror_tool_event(record, {"event": name, "data": data})
             tool = data.get("name") or ""
+            if tool == "run_command":
+                self._remember_command_argv(record, data)
             if tool in _WRITE_TOOL_NAMES:
                 record.deliverable_written = True
                 record.reads_since_write = 0
@@ -1809,6 +1845,7 @@ class RunManager:
                 self._persist_plan_todos(record, data)
         elif name == EventName.TOOL_RESULT.value:
             self._mirror_tool_event(record, {"event": name, "data": data})
+            self._record_environment_blocker(record, data)
             if data.get("name") == "delegate_task":
                 output = data.get("output")
                 if isinstance(output, str):
@@ -1855,6 +1892,210 @@ class RunManager:
                 record.last_context_tokens = used
             record.turns_since_todo += 1
 
+    # ---- attempt-runtime policies ----------------------------------------
+
+    @staticmethod
+    def _runtime_policies_available() -> bool:
+        """True when the ``claudio`` runtime-policy modules are importable.
+
+        Logs once per process when they are not, so a deployment that forgot
+        the runtime package on its path reports the gap instead of running
+        attempts without the policies.
+        """
+        global _POLICY_IMPORT_WARNED
+        if _command_blocker is None:
+            if not _POLICY_IMPORT_WARNED:
+                _POLICY_IMPORT_WARNED = True
+                logger.warning(
+                    "attempt-runtime policies unavailable: the claudio "
+                    "runtime package is not importable in this deployment"
+                )
+            return False
+        return True
+
+    @staticmethod
+    def _is_git_workspace(workspace: Path | str) -> bool:
+        """True when the attempt workspace is a git working tree (dir or file
+        ``.git`` — linked worktrees carry a file)."""
+        git = Path(workspace) / ".git"
+        return git.is_dir() or git.is_file()
+
+    def _attempt_command_executor(self, record: RunRecord):
+        """One :class:`claudio.command_blocker.CommandExecutor` per attempt.
+
+        ``new_attempt`` gives every attempt a clean command history, which is
+        the module's contract: the history is per-attempt, never per-process.
+        """
+        if _command_blocker is None:
+            return None
+        executor = getattr(record, "_command_executor", None)
+        if executor is None:
+            executor = _command_blocker.CommandExecutor.new_attempt()
+            record._command_executor = executor
+        return executor
+
+    def _remember_command_argv(self, record: RunRecord, data: dict[str, Any]) -> None:
+        """Stash a ``run_command`` call's argv so its result can name the tool."""
+        if not self._runtime_policies_available():
+            return
+        call_id = str(data.get("call_id") or "")
+        raw = data.get("arguments")
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except (ValueError, TypeError):
+                raw = None
+        command = raw.get("command") if isinstance(raw, dict) else None
+        if not call_id or not command:
+            return
+        try:
+            argv = tuple(shlex.split(str(command)))
+        except ValueError:
+            argv = tuple(str(command).split())
+        if argv:
+            record.pending_command_argv[call_id] = argv
+
+    def _record_environment_blocker(
+        self, record: RunRecord, data: dict[str, Any]
+    ) -> None:
+        """Fold an exit-127 ``run_command`` result into the attempt's blockers.
+
+        The observed command is appended to the attempt's
+        :class:`~claudio.command_blocker.CommandExecutor` history; once that
+        history carries a 127 for the argv, the module's blocker text is
+        attached to ``record.environment_blockers`` so the attempt state
+        surfaces the environment gap instead of letting the agent retry a
+        missing binary.
+        """
+        if _command_blocker is None or data.get("name") != "run_command":
+            return
+        output = data.get("output")
+        if isinstance(output, str):
+            try:
+                output = json.loads(output)
+            except (ValueError, TypeError):
+                return
+        if not isinstance(output, dict):
+            return
+        if output.get("exit_code") != _command_blocker.COMMAND_NOT_FOUND:
+            return
+        call_id = str(data.get("call_id") or "")
+        argv = record.pending_command_argv.pop(call_id, None) or ("run_command",)
+        executor = self._attempt_command_executor(record)
+        if executor is not None:
+            executor.history.append(
+                _command_blocker.CommandRecord(
+                    argv=argv,
+                    exit_code=_command_blocker.COMMAND_NOT_FOUND,
+                    duration=0.0,
+                )
+            )
+            message = executor.blocker_for(argv)
+        else:  # pragma: no cover - guarded by the import check above
+            message = _command_blocker.blocker_message(argv[0])
+        if message and message not in record.environment_blockers:
+            record.environment_blockers.append(message)
+
+    def _apply_commit_discipline(self, record: RunRecord) -> None:
+        """Commit discipline on the completion path (#319, #327).
+
+        Before the run is reported complete, the attempt working tree is
+        inspected through :mod:`claudio.commit_discipline`: a dirty tree gets
+        one commit on the attempt branch with the deterministic
+        ``task(<attempt-id>)`` message, so the completion gate can never
+        refuse with ``no commit on branch``. A non-git workspace has nothing
+        to enforce; a failing git operation is recorded on the attempt state,
+        never swallowed into a green completion.
+        """
+        if not self._runtime_policies_available() or record.parent_run_id is not None:
+            return
+        if not self._is_git_workspace(record.workspace):
+            return
+        try:
+            branch = _wip_snapshot.current_branch(record.workspace)
+            commit = _commit_discipline.commit_before_complete(
+                record.workspace, branch, record.run_id
+            )
+            record.commit_discipline = {"branch": branch, "commit": commit}
+        except (
+            _commit_discipline.CommitDisciplineError,
+            _wip_snapshot.WipSnapshotError,
+        ) as exc:
+            logger.warning(
+                "commit discipline failed for run %s: %s", record.run_id, exc
+            )
+            record.commit_discipline = {"error": str(exc)}
+
+    def _take_wip_snapshot(self, record: RunRecord) -> None:
+        """Failure path: snapshot the attempt tree as ``wip(<attempt-id>)`` (#323).
+
+        Through :mod:`claudio.wip_snapshot`, the failed attempt's dirty working
+        tree becomes one commit on the attempt branch, so the next attempt
+        starts from this state instead of redoing discovery from the base ref.
+        A clean tree needs no snapshot; a snapshot git refuses is recorded on
+        the attempt state, never swallowed.
+        """
+        if not self._runtime_policies_available() or record.parent_run_id is not None:
+            return
+        if not self._is_git_workspace(record.workspace):
+            return
+        try:
+            branch = _wip_snapshot.current_branch(record.workspace)
+            commit = _wip_snapshot.snapshot_working_tree(
+                record.workspace, branch, record.run_id
+            )
+            record.wip_snapshot = {"branch": branch, "commit": commit}
+        except _wip_snapshot.WipSnapshotError as exc:
+            logger.warning("wip snapshot failed for run %s: %s", record.run_id, exc)
+            record.wip_snapshot = {"error": str(exc)}
+
+    def _prior_wip_reference(self, record: RunRecord) -> str:
+        """Prompt block naming the prior attempt's ``wip`` snapshot, or "".
+
+        The failure path leaves a ``wip(<attempt-id>)`` commit on the attempt
+        branch (:meth:`_take_wip_snapshot`), so a retry's working tree already
+        holds the prior discovery. This block names that snapshot — its attempt
+        id, sha and changed file names — so the retrying attempt reads and
+        extends the prior state instead of redoing discovery from scratch.
+        Any git problem degrades to "" (no block); prompt building never fails
+        a retry.
+        """
+        if not self._runtime_policies_available() or record.parent_run_id is not None:
+            return ""
+        if not self._is_git_workspace(record.workspace):
+            return ""
+        try:
+            branch = _wip_snapshot.current_branch(record.workspace)
+            commits = _wip_snapshot.wip_commits(record.workspace, branch)
+        except _wip_snapshot.WipSnapshotError as exc:
+            logger.warning(
+                "prior wip reference lookup failed for run %s: %s",
+                record.run_id, exc,
+            )
+            return ""
+        if not commits:
+            return ""
+        prior = commits[0]  # wip_commits is newest first: the prior attempt's
+        files = ", ".join(prior.files) if prior.files else "(none recorded)"
+        return (
+            f"PRIOR ATTEMPT STATE: the previous attempt left a WIP snapshot "
+            f"`{prior}` (commit {prior.sha}) on branch {branch}. Files already "
+            f"written in that snapshot: {files}. They are in your working tree "
+            f"now — read and extend them instead of redoing discovery."
+        )
+
+    def _retry_prompt(self, record: RunRecord) -> str:
+        """The continue prompt for a retry, with the prior WIP reference.
+
+        Identical to ``CONTINUE_PROMPT`` when the branch carries no ``wip``
+        snapshot (first attempt, non-git workspace, or lookup failure), so
+        resuming from prior state is the default whenever there is prior
+        state to resume from.
+        """
+        block = self._prior_wip_reference(record)
+        if not block:
+            return CONTINUE_PROMPT
+        return f"{CONTINUE_PROMPT}\n\n{block}"
 
     # ---- approval -------------------------------------------------------
 
@@ -2080,6 +2321,10 @@ class RunManager:
             record.cost_usd,
         ) = _combined_usage(usage, record, self.config, record.final_output)
         self._fold_accounting(record)
+        # Commit discipline runs on the completion path, before the run is
+        # reported complete (claudio.commit_discipline): a dirty attempt tree
+        # is committed so the gate can never refuse with "no commit on branch".
+        self._apply_commit_discipline(record)
         record.state = "completed"
         record.state_changed.set()
         self.metrics.inc_run_completed()
@@ -2141,6 +2386,8 @@ class RunManager:
                 deliverable_bytes=deliverable_bytes,
                 deliverable=deliverable_details,
                 task_complete=task_complete,
+                environment_blockers=list(record.environment_blockers),
+                commit_discipline=record.commit_discipline,
             )
             await self._update_session_totals(record)
         self._publish(
@@ -2174,6 +2421,8 @@ class RunManager:
                         "deliverable_bytes": deliverable_bytes,
                         "deliverable": deliverable_details,
                         "task_complete": task_complete,
+                        "environment_blockers": list(record.environment_blockers),
+                        "commit_discipline": record.commit_discipline,
                     },
                 },
             },
@@ -2278,6 +2527,10 @@ class RunManager:
         record.state_changed.set()
         record.error_code = code
         record.error_message = message or ""
+        # Failure path: snapshot the attempt working tree as a
+        # ``wip(<attempt-id>)`` commit (claudio.wip_snapshot) so the next
+        # attempt recovers this state instead of redoing discovery.
+        self._take_wip_snapshot(record)
         self.metrics.inc_run_failed()
         self._fold_accounting(record)
         await self.db.update_run(
@@ -2297,10 +2550,15 @@ class RunManager:
                 error_code=code,
                 error_message=record.error_message,
                 duration_seconds=round(duration, 1),
+                environment_blockers=list(record.environment_blockers),
+                wip_snapshot=record.wip_snapshot,
             )
         self._publish(
             record,
             {
+                # The run_failed wire shape is contract-pinned to exactly
+                # ``run_id`` + ``error`` (test_contract_shapes); the policy
+                # outcomes live on the record and the turn status instead.
                 "event": EventName.RUN_FAILED.value,
                 "data": {
                     "run_id": record.run_id,
