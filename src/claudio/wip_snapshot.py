@@ -36,6 +36,7 @@ from typing import Any, Callable
 
 __all__ = [
     "WipSnapshotError",
+    "WipCommit",
     "wip_commit_message",
     "working_tree_status",
     "is_working_tree_dirty",
@@ -103,10 +104,46 @@ def current_branch(cwd: Path | str) -> str:
     return _git(cwd, "rev-parse", "--abbrev-ref", "HEAD")
 
 
-def wip_commits(cwd: Path | str, branch: str) -> list[str]:
-    """Subjects of the ``wip(...)`` commits on *branch*, oldest first."""
-    subjects = _git(cwd, "log", "--format=%s", branch)
-    return [s for s in subjects.splitlines() if s.startswith("wip(")]
+class WipCommit(str):
+    """The subject of a ``wip(...)`` commit, extended with its recovery detail.
+
+    It *is* the subject string — ``wip_commits(...) == ["wip(a1)"]`` keeps
+    holding, so callers that only compare subjects are unaffected — and it
+    additionally carries ``.sha`` (the full commit sha) and ``.files`` (the
+    file names the commit changed). That is what a resuming attempt needs to
+    reference the prior state: the runs manager names the prior attempt's
+    snapshot, its sha and its files in the retry prompt.
+    """
+
+    def __new__(cls, message: str, sha: str = "", files: list[str] | None = None):
+        self = super().__new__(cls, message)
+        self.sha = sha
+        self.files = list(files or [])
+        return self
+
+
+def wip_commits(cwd: Path | str, branch: str) -> list[WipCommit]:
+    """The ``wip(...)`` commits on *branch*, newest first (``git log`` order).
+
+    Each entry is the commit subject — so comparisons against bare subject
+    strings keep working — and additionally carries ``.sha`` and ``.files``:
+    the commit's full sha and the file names it changed. The newest entry is
+    the prior attempt's snapshot the next attempt resumes from.
+    """
+    raw = _git(cwd, "log", "--format=%H%x00%s", branch)
+    commits: list[WipCommit] = []
+    for line in raw.splitlines():
+        sha, sep, subject = line.partition("\x00")
+        if not sep or not subject.startswith("wip("):
+            continue
+        # ``--pretty=format:`` suppresses the commit header so stdout is just
+        # the changed-file list (with a leading blank line to filter out).
+        files = [
+            f for f in _git(cwd, "show", "--pretty=format:", "--name-only", sha).splitlines()
+            if f
+        ]
+        commits.append(WipCommit(subject, sha, files))
+    return commits
 
 
 # ---------------------------------------------------------------------------

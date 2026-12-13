@@ -1433,7 +1433,7 @@ class RunManager:
                     },
                 )
                 await asyncio.sleep(_backoff_seconds(attempt))
-                request = self._build_request(record, CONTINUE_PROMPT, None)
+                request = self._build_request(record, self._retry_prompt(record), None)
                 continue
             if not used_fallback and fallback:
                 used_fallback = True
@@ -1445,7 +1445,7 @@ class RunManager:
                     },
                 )
                 request = self._build_request(
-                    record, CONTINUE_PROMPT, None, model_override=fallback
+                    record, self._retry_prompt(record), None, model_override=fallback
                 )
                 continue
             # Approval-off mode means "find a way, no matter how long it
@@ -1653,7 +1653,7 @@ class RunManager:
                 await asyncio.sleep(_backoff_seconds(attempt))
                 # A resumed retry continues the conversation with a continue
                 # prompt rather than re-answering the old approval.
-                request = self._build_request(record, CONTINUE_PROMPT, None)
+                request = self._build_request(record, self._retry_prompt(record), None)
                 state = None
                 continue
             if not used_fallback and fallback:
@@ -1666,7 +1666,7 @@ class RunManager:
                     },
                 )
                 request = self._build_request(
-                    record, CONTINUE_PROMPT, None, model_override=fallback
+                    record, self._retry_prompt(record), None, model_override=fallback
                 )
                 state = None
                 continue
@@ -1999,6 +1999,54 @@ class RunManager:
         except _wip_snapshot.WipSnapshotError as exc:
             logger.warning("wip snapshot failed for run %s: %s", record.run_id, exc)
             record.wip_snapshot = {"error": str(exc)}
+
+    def _prior_wip_reference(self, record: RunRecord) -> str:
+        """Prompt block naming the prior attempt's ``wip`` snapshot, or "".
+
+        The failure path leaves a ``wip(<attempt-id>)`` commit on the attempt
+        branch (:meth:`_take_wip_snapshot`), so a retry's working tree already
+        holds the prior discovery. This block names that snapshot — its attempt
+        id, sha and changed file names — so the retrying attempt reads and
+        extends the prior state instead of redoing discovery from scratch.
+        Any git problem degrades to "" (no block); prompt building never fails
+        a retry.
+        """
+        if not self._runtime_policies_available() or record.parent_run_id is not None:
+            return ""
+        if not self._is_git_workspace(record.workspace):
+            return ""
+        try:
+            branch = _wip_snapshot.current_branch(record.workspace)
+            commits = _wip_snapshot.wip_commits(record.workspace, branch)
+        except _wip_snapshot.WipSnapshotError as exc:
+            logger.warning(
+                "prior wip reference lookup failed for run %s: %s",
+                record.run_id, exc,
+            )
+            return ""
+        if not commits:
+            return ""
+        prior = commits[0]  # wip_commits is newest first: the prior attempt's
+        files = ", ".join(prior.files) if prior.files else "(none recorded)"
+        return (
+            f"PRIOR ATTEMPT STATE: the previous attempt left a WIP snapshot "
+            f"`{prior}` (commit {prior.sha}) on branch {branch}. Files already "
+            f"written in that snapshot: {files}. They are in your working tree "
+            f"now — read and extend them instead of redoing discovery."
+        )
+
+    def _retry_prompt(self, record: RunRecord) -> str:
+        """The continue prompt for a retry, with the prior WIP reference.
+
+        Identical to ``CONTINUE_PROMPT`` when the branch carries no ``wip``
+        snapshot (first attempt, non-git workspace, or lookup failure), so
+        resuming from prior state is the default whenever there is prior
+        state to resume from.
+        """
+        block = self._prior_wip_reference(record)
+        if not block:
+            return CONTINUE_PROMPT
+        return f"{CONTINUE_PROMPT}\n\n{block}"
 
     # ---- approval -------------------------------------------------------
 
