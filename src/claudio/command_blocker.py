@@ -26,6 +26,26 @@ that it should conclude instead of re-verifying. The policy is configurable
 * ``"block"`` — the re-run is refused: the runner is never called, nothing
   is recorded, and the result is ``blocked=True`` with the steer text.
 
+The steer is skipped when the command's *input files changed* since that
+prior exit-0 — the normal edit-then-verify loop. The executor fingerprints
+the existing file paths referenced by argv (each file's ``mtime_ns`` and
+size; for a directory argument, every file beneath it) immediately after
+the successful run, and re-checks the fingerprint before steering: if it
+differs, the previous green result no longer describes the working tree,
+so the re-run proceeds unsteered (and, under ``"block"``, is not refused).
+An unchanged fingerprint keeps the steer. The fingerprint source is
+injectable (``input_fingerprint=``) so tests can flip it without touching
+the disk.
+
+Configuration knobs, in one place:
+
+* ``long_running_threshold`` — wall-clock seconds above which a success
+  counts as long-running (its duration must *exceed* the threshold); only
+  long-running successes are eligible for the repeat steer. Defaults to
+  ``DEFAULT_LONG_RUNNING_THRESHOLD`` (30.0 s).
+* ``repeat_success_policy`` — ``"warn"`` (default, attach the steer text to
+  the re-run's result) or ``"block"`` (refuse the re-run outright).
+
 Design rules (same conventions as :mod:`claudio.run_tests`):
 
 * The actual invocation is injectable (``runner``) and receives the argv
@@ -42,21 +62,25 @@ Design rules (same conventions as :mod:`claudio.run_tests`):
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable, Sequence
 
 __all__ = [
     "COMMAND_NOT_FOUND",
     "BLOCKER_TEMPLATE",
     "DEFAULT_LONG_RUNNING_THRESHOLD",
+    "MAX_INPUT_FILES",
     "REPEAT_POLICIES",
     "REPEAT_STEER_TEMPLATE",
     "CommandRecord",
     "CommandResult",
     "CommandExecutor",
     "blocker_message",
+    "default_input_fingerprint",
     "repeat_steer_message",
     "subprocess_runner",
 ]
@@ -85,6 +109,57 @@ REPEAT_STEER_TEMPLATE = (
     "do not re-verify; conclude and report the results"
 )
 
+#: Upper bound on the number of files fingerprinted per directory argument,
+#: so a wide directory path in argv cannot make the guard walk unbounded.
+MAX_INPUT_FILES = 2000
+
+
+def default_input_fingerprint(argv: tuple[str, ...]) -> tuple:
+    """Fingerprint the input files referenced by ``argv``.
+
+    Each argv entry that names an existing file contributes its
+    ``(mtime_ns, size)``; an entry naming a directory contributes the same
+    pair for every file beneath it (up to :data:`MAX_INPUT_FILES`).
+    Entries that are flags or do not exist on disk contribute nothing, so
+    commands without file arguments get an empty fingerprint and are never
+    invalidated. The result is a hashable tuple compared for equality: any
+    edit, addition, or deletion under a referenced path changes it.
+    """
+    parts: list[tuple] = []
+    for part in argv:
+        if part.startswith("-"):
+            continue
+        path = Path(part)
+        try:
+            if path.is_file():
+                stat = path.stat()
+                parts.append((part, "file", stat.st_mtime_ns, stat.st_size))
+            elif path.is_dir():
+                entries: list[tuple[str, int, int]] = []
+                for root, dirs, files in os.walk(path):
+                    dirs.sort()
+                    for name in sorted(files):
+                        candidate = Path(root) / name
+                        try:
+                            stat = candidate.stat()
+                        except OSError:
+                            continue
+                        entries.append(
+                            (
+                                str(candidate.relative_to(path)),
+                                stat.st_mtime_ns,
+                                stat.st_size,
+                            )
+                        )
+                        if len(entries) >= MAX_INPUT_FILES:
+                            break
+                    if len(entries) >= MAX_INPUT_FILES:
+                        break
+                parts.append((part, "dir", tuple(entries)))
+        except OSError:
+            continue
+    return tuple(parts)
+
 
 def blocker_message(tool: str) -> str:
     """Render the environment-blocker text for the missing ``tool``."""
@@ -106,11 +181,17 @@ class CommandRecord:
     * ``argv`` — the command exactly as it was invoked (immutable tuple).
     * ``exit_code`` — the process exit status.
     * ``duration`` — wall-clock seconds the invocation took.
+    * ``inputs_fingerprint`` — fingerprint of the command's input files
+      taken right after the invocation finished; a prior success whose
+      fingerprint differs from the current one is invalidated (the inputs
+      changed since that exit-0) and no longer steers re-runs. ``None``
+      when no fingerprint was taken.
     """
 
     argv: tuple[str, ...]
     exit_code: int
     duration: float
+    inputs_fingerprint: object = None
 
 
 @dataclass(frozen=True)
@@ -173,6 +254,10 @@ class CommandExecutor:
     ``long_running_threshold`` is steered instead of silently re-run —
     ``"warn"`` (default) executes the re-run and attaches the steer text to
     its result, ``"block"`` refuses it outright (runner never called).
+    The guard is invalidated when the command's input files changed since
+    that prior exit-0: the fingerprint recorded with the success is
+    re-checked before steering, and a changed fingerprint skips the steer
+    so the normal edit-then-verify loop runs unimpeded.
     """
 
     def __init__(
@@ -182,6 +267,7 @@ class CommandExecutor:
         clock: Callable[[], float] = time.monotonic,
         long_running_threshold: float = DEFAULT_LONG_RUNNING_THRESHOLD,
         repeat_success_policy: str = "warn",
+        input_fingerprint: Callable[[tuple[str, ...]], object] | None = None,
     ) -> None:
         if long_running_threshold < 0:
             raise ValueError("long_running_threshold must be non-negative")
@@ -194,6 +280,11 @@ class CommandExecutor:
         self._clock = clock
         self._long_running_threshold = long_running_threshold
         self._repeat_success_policy = repeat_success_policy
+        self._input_fingerprint = (
+            input_fingerprint
+            if input_fingerprint is not None
+            else default_input_fingerprint
+        )
         self.history: list[CommandRecord] = []
 
     @property
@@ -214,6 +305,7 @@ class CommandExecutor:
         clock: Callable[[], float] = time.monotonic,
         long_running_threshold: float = DEFAULT_LONG_RUNNING_THRESHOLD,
         repeat_success_policy: str = "warn",
+        input_fingerprint: Callable[[tuple[str, ...]], object] | None = None,
     ) -> "CommandExecutor":
         """Start a fresh attempt: a brand-new, empty command history."""
         return cls(
@@ -221,6 +313,7 @@ class CommandExecutor:
             clock=clock,
             long_running_threshold=long_running_threshold,
             repeat_success_policy=repeat_success_policy,
+            input_fingerprint=input_fingerprint,
         )
 
     def blocker_for(self, argv: Sequence[str]) -> str | None:
@@ -236,16 +329,21 @@ class CommandExecutor:
     ) -> CommandRecord | None:
         """Return the prior successful record for ``argv``, if long-running.
 
-        A record qualifies when it has the identical argv, exited 0, and its
-        recorded duration *exceeds* ``long_running_threshold``. The earliest
+        A record qualifies when it has the identical argv, exited 0, its
+        recorded duration *exceeds* ``long_running_threshold``, and its
+        input fingerprint still matches the current one. A success whose
+        inputs changed since that exit-0 is invalidated (the normal
+        edit-then-verify loop) and does not qualify. The earliest
         qualifying record is returned.
         """
         key = _normalize_argv(argv)
+        current = self._input_fingerprint(key)
         for record in self.history:
             if (
                 record.argv == key
                 and record.exit_code == 0
                 and record.duration > self._long_running_threshold
+                and record.inputs_fingerprint == current
             ):
                 return record
         return None
@@ -268,7 +366,10 @@ class CommandExecutor:
         is steered: under the ``"block"`` policy it is refused like a
         blocker (runner never called, nothing recorded); under the default
         ``"warn"`` policy it executes and its result carries the steer text
-        alongside the real exit code.
+        alongside the real exit code. The steer is skipped when the input
+        fingerprint recorded with that success no longer matches the tree:
+        the inputs changed since the prior exit-0, so the re-run is a
+        legitimate edit-then-verify and proceeds unsteered.
         """
         key = _normalize_argv(argv)
         blocked = self.blocker_for(key)
@@ -286,9 +387,18 @@ class CommandExecutor:
         started = self._clock()
         exit_code = int(self._runner(key))
         duration = self._clock() - started
+        # Fingerprint taken right after the run finished: it captures the
+        # inputs as they were when the command exited, so a later edit is
+        # what invalidates the steer, not a change made during the run.
+        inputs_fingerprint = self._input_fingerprint(key)
 
         self.history.append(
-            CommandRecord(argv=key, exit_code=exit_code, duration=duration)
+            CommandRecord(
+                argv=key,
+                exit_code=exit_code,
+                duration=duration,
+                inputs_fingerprint=inputs_fingerprint,
+            )
         )
         return CommandResult(
             argv=key, exit_code=exit_code, duration=duration, message=steer
