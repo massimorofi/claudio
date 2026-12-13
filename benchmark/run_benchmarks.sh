@@ -78,7 +78,7 @@ for entry in "${ENTRIES[@]}"; do
     echo "claudio-benchmark: $name $host:$port reachable (real engine endpoint)"
   else
     echo "claudio-benchmark: $name $host:$port unreachable -> starting benchmark/stub_engine.py on port $port"
-    "$PYTHON" "$HERE/stub_engine.py" --serve --host "$host" --port "$port" &
+    "$PYTHON" "$HERE/stub_engine.py" --serve --host "$host" --port "$port" --engine "$name" &
     pid=$!
     STUB_PIDS+=("$pid")
     for _ in $(seq 1 50); do
@@ -98,6 +98,21 @@ done
 if [ "$SKIP_SUITE" -eq 1 ]; then
   echo "claudio-benchmark: --skip-suite given; endpoints ready, not running the suite"
   exit 0
+fi
+
+# --------------------------------------------------------------------------- #
+# engine identity verification (must pass before anything is recorded)
+# --------------------------------------------------------------------------- #
+# Query each serving endpoint's engine identity API and compare it against the
+# configured engine (google_adk/claude_code/opencode). A mismatch means the
+# port is held by a different engine than the one being benchmarked, so we
+# abort here — before benchmark/runner.py records a single result — with a
+# diagnostic naming both engines. See benchmark/engine_identity.py.
+
+echo "claudio-benchmark: verifying serving engine identity against configured engines"
+if ! "$PYTHON" "$HERE/engine_identity.py" --endpoints "$ENDPOINTS"; then
+  echo "claudio-benchmark: engine identity check failed; refusing to record results" >&2
+  exit 1
 fi
 
 # --------------------------------------------------------------------------- #

@@ -291,20 +291,22 @@ def run_session(backend: str, task_id: str, trial: int, sandbox: Path, spec: dic
     return {"tokens": tokens, "touched": touched, "solution_source": how, "events": log.events}
 
 
-def serve(host: str, port: int) -> int:
+def serve(host: str, port: int, engine: str = "stub") -> int:
     """Serve a minimal HTTP endpoint on ``host:port`` until terminated.
 
     ``benchmark/run_benchmarks.sh`` uses this as the fallback for a configured
     engine endpoint that is not reachable: the stub stands in for the real
     engine on the *same* port, so the suite runs end-to-end with no manual
     endpoint setup. The entry point owns the process lifecycle (it kills this
-    server from its EXIT trap); the handler only answers reachability probes.
+    server from its EXIT trap); the handler answers reachability probes and
+    the engine identity API (``GET /`` reporting the *engine* this stub stands
+    in for, so ``benchmark/engine_identity.py`` can verify the match).
     """
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     class _StubHandler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 - http.server API
-            body = json.dumps({"engine": "stub", "status": "ok"}).encode("utf-8")
+            body = json.dumps({"engine": engine, "status": "ok"}).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -337,12 +339,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--serve", action="store_true", help="run as an HTTP endpoint on --host:--port")
     ap.add_argument("--host", default="127.0.0.1", help="bind host for --serve")
     ap.add_argument("--port", type=int, default=None, help="bind port for --serve")
+    ap.add_argument(
+        "--engine",
+        default="stub",
+        help="engine name the --serve identity API reports (default: stub)",
+    )
     args = ap.parse_args(argv)
 
     if args.serve:
         if args.port is None:
             ap.error("--serve requires --port")
-        return serve(args.host, args.port)
+        return serve(args.host, args.port, args.engine)
     for _name in ("backend", "task_id", "sandbox"):
         if getattr(args, _name) is None:
             ap.error(f"--{_name.replace('_', '-')} is required (unless --serve)")
