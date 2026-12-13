@@ -359,8 +359,12 @@ class QwenCodeEngine:
                         return
         except proc.ProcessError as exc:
             # Launch/exit failures are config problems: replanning would fail
-            # identically forever. Only a timeout stays retryable.
-            code = "engine_error" if "timeout" in str(exc).lower() else "engine_config_error"
+            # identically forever. Only a timeout stays retryable. A
+            # network-unreachable upstream is transient, not config: retry it.
+            if proc.is_network_unreachable(exc):
+                code = "network_unreachable"
+            else:
+                code = "engine_error" if "timeout" in str(exc).lower() else "engine_config_error"
             yield self._failed(request, code, str(exc))
             return
         if self._saw_terminal:
@@ -436,6 +440,10 @@ class QwenCodeEngine:
                     # Stale --resume target (config dir wiped): let the
                     # adapter's fresh-run fallback handle it.
                     return [self._failed(request, "engine_resume_stale", str(text))]
+                if proc.is_network_unreachable(text):
+                    # The provider is unreachable right now (no route, connect
+                    # timeout): transient, so retryable -- not a config fault.
+                    return [self._failed(request, "network_unreachable", str(text))]
                 # An explicit CLI error result fails the run -- never a
                 # success-shaped fallback (spec §3.3).
                 return [self._failed(
@@ -506,9 +514,11 @@ class QwenCodeEngine:
         return out
 
     def _failed(self, request: RunRequest, code: str, message: str) -> dict[str, Any]:
+        # A network-unreachable upstream is transient: the run manager retries it.
+        retryable = code == "network_unreachable"
         return {
             "event": EventName.RUN_FAILED.value,
-            "data": {"run_id": request.run_id, "error": {"code": code, "message": message, "retryable": False}},
+            "data": {"run_id": request.run_id, "error": {"code": code, "message": message, "retryable": retryable}},
         }
 
     async def cancel(self, run_id: str) -> None:

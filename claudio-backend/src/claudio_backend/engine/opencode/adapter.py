@@ -305,8 +305,12 @@ class OpenCodeEngine:
                         return
         except proc.ProcessError as exc:
             # Launch/exit failures are config problems: replanning would fail
-            # identically forever. Only a timeout stays retryable.
-            code = "engine_error" if "timeout" in str(exc).lower() else "engine_config_error"
+            # identically forever. Only a timeout stays retryable. A
+            # network-unreachable upstream is transient, not config: retry it.
+            if proc.is_network_unreachable(exc):
+                code = "network_unreachable"
+            else:
+                code = "engine_error" if "timeout" in str(exc).lower() else "engine_config_error"
             yield self._failed(request, code, str(exc))
             return
         # opencode emits no explicit terminal event -- the stream ends when the
@@ -372,6 +376,10 @@ class OpenCodeEngine:
             low = msg.lower()
             if "session" in low and ("not found" in low or "no such" in low or "invalid" in low):
                 return [self._failed(request, "engine_resume_stale", msg)]
+            if proc.is_network_unreachable(msg):
+                # The provider is unreachable right now (no route, connect
+                # timeout): transient, so retryable -- not a config fault.
+                return [self._failed(request, "network_unreachable", msg)]
             return [self._failed(request, "engine_config_error", msg)]
         return []
 
@@ -418,9 +426,11 @@ class OpenCodeEngine:
         return out
 
     def _failed(self, request: RunRequest, code: str, message: str) -> dict[str, Any]:
+        # A network-unreachable upstream is transient: the run manager retries it.
+        retryable = code == "network_unreachable"
         return {
             "event": EventName.RUN_FAILED.value,
-            "data": {"run_id": request.run_id, "error": {"code": code, "message": message, "retryable": False}},
+            "data": {"run_id": request.run_id, "error": {"code": code, "message": message, "retryable": retryable}},
         }
 
     async def cancel(self, run_id: str) -> None:
