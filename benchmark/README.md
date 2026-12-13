@@ -8,6 +8,9 @@ whatever run artefacts exist under `benchmark/results/` into
 
 ```
 benchmark/
+├── run_benchmarks.sh      # single entry point: endpoint probe + stub fallback + suite
+├── runner.py              # the suite itself (delegates to run_benchmarks.sh)
+├── stub_engine.py         # deterministic offline stub; --serve runs it as an HTTP endpoint
 ├── report.py              # renders BENCHMARK_REPORT.md (stdlib only, no deps)
 ├── README.md
 ├── tasks.json             # task definitions (owned by the harness)
@@ -15,8 +18,27 @@ benchmark/
 │   ├── summary.json
 │   ├── capability.json
 │   └── <backend>/<task>/trial-<n>/{run.json,judge.json}
-└── tests/test_report.py
+└── tests/
+    ├── test_report.py
+    └── test_run_benchmarks.sh   # functional test for the entry point
 ```
+
+## Run the benchmark (single entry point)
+
+```bash
+bash benchmark/run_benchmarks.sh            # probe endpoints, run suite, render report
+bash benchmark/runner.py ...                # same thing: the runner delegates to the script
+```
+
+`run_benchmarks.sh` probes every configured engine endpoint
+(`BENCHMARK_ENGINE_ENDPOINTS`, a comma-separated `name:host:port` list, one
+localhost port per backend by default). An unreachable endpoint is stood in
+for by starting `benchmark/stub_engine.py --serve` on the **same port**; every
+stub it starts is killed by an `EXIT` trap, so one command runs end-to-end
+with no manual endpoint setup. Unrecognised arguments are forwarded to
+`runner.py` (e.g. `--engine-mode stub --only inventory-qa --out /tmp/results`);
+`--skip-suite` stops after endpoint setup. `BENCHMARK_RESULTS_DIR` and
+`BENCHMARK_REPORT_OUT` override where the report reads from / writes to.
 
 ## Render the report
 

@@ -291,15 +291,61 @@ def run_session(backend: str, task_id: str, trial: int, sandbox: Path, spec: dic
     return {"tokens": tokens, "touched": touched, "solution_source": how, "events": log.events}
 
 
+def serve(host: str, port: int) -> int:
+    """Serve a minimal HTTP endpoint on ``host:port`` until terminated.
+
+    ``benchmark/run_benchmarks.sh`` uses this as the fallback for a configured
+    engine endpoint that is not reachable: the stub stands in for the real
+    engine on the *same* port, so the suite runs end-to-end with no manual
+    endpoint setup. The entry point owns the process lifecycle (it kills this
+    server from its EXIT trap); the handler only answers reachability probes.
+    """
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class _StubHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802 - http.server API
+            body = json.dumps({"engine": "stub", "status": "ok"}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt: str, *fmt_args: object) -> None:
+            pass  # keep the benchmark stderr clean
+
+    httpd = ThreadingHTTPServer((host, port), _StubHandler)
+    sys.stderr.write(f"stub_engine: serving on http://{host}:{port}\n")
+    sys.stderr.flush()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="deterministic offline stub engine")
-    ap.add_argument("--backend", required=True)
-    ap.add_argument("--task-id", required=True)
+    ap.add_argument("--backend", default=None)
+    ap.add_argument("--task-id", default=None)
     ap.add_argument("--trial", type=int, default=1)
-    ap.add_argument("--sandbox", required=True)
+    ap.add_argument("--sandbox", default=None)
     ap.add_argument("--delay", type=float, default=0.0, help="artificial seconds to burn (timeout tests)")
     ap.add_argument("--spec-file", default=None, help="task spec JSON; defaults to stdin")
+    ap.add_argument("--serve", action="store_true", help="run as an HTTP endpoint on --host:--port")
+    ap.add_argument("--host", default="127.0.0.1", help="bind host for --serve")
+    ap.add_argument("--port", type=int, default=None, help="bind port for --serve")
     args = ap.parse_args(argv)
+
+    if args.serve:
+        if args.port is None:
+            ap.error("--serve requires --port")
+        return serve(args.host, args.port)
+    for _name in ("backend", "task_id", "sandbox"):
+        if getattr(args, _name) is None:
+            ap.error(f"--{_name.replace('_', '-')} is required (unless --serve)")
 
     raw = Path(args.spec_file).read_text(encoding="utf-8") if args.spec_file else sys.stdin.read()
     try:

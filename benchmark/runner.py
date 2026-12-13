@@ -963,4 +963,12 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # Single entry point: delegate to benchmark/run_benchmarks.sh, which probes
+    # the configured engine endpoints, starts the bundled stub engine on the
+    # port of any unreachable one (with trap-based cleanup) and then runs this
+    # suite. run_benchmarks.sh exports BENCHMARK_RUN_BENCHMARKS=1 before it
+    # invokes us, so the delegation never recurses.
+    _entry_point = HERE / "run_benchmarks.sh"
+    if os.environ.get("BENCHMARK_RUN_BENCHMARKS") != "1" and _entry_point.is_file():
+        os.execv("/bin/bash", ["/bin/bash", str(_entry_point), *sys.argv[1:]])
     raise SystemExit(main())
