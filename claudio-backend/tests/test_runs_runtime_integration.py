@@ -19,13 +19,30 @@ module was actually exercised:
 """
 from __future__ import annotations
 
+import asyncio
+import functools
 import json
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-import pytest
+
+def _run(coro_fn):
+    """Drive an async test body on a fresh event loop, without a plugin.
+
+    The evidence gate runs this file with plain ``python -m pytest`` and the
+    environment is not guaranteed to have pytest-asyncio installed, so the
+    async bodies are driven explicitly via ``asyncio.run`` instead of
+    depending on the ``asyncio`` marker being honoured by a plugin. Sync
+    test functions are unaffected by pytest-asyncio when it *is* installed,
+    so this passes with and without the plugin.
+    """
+    @functools.wraps(coro_fn)
+    def wrapper(*args, **kwargs):
+        return asyncio.run(coro_fn(*args, **kwargs))
+
+    return wrapper
 
 # The runtime-policy modules live in the repository-root ``src`` tree (the
 # Makefile's derived PYTHONPATH). Make them importable regardless of how
@@ -231,7 +248,7 @@ def test_runs_manager_binds_the_runtime_modules():
 # (a) exit-127 environment blocker attached to the attempt state
 # ---------------------------------------------------------------------------
 
-@pytest.mark.asyncio
+@_run
 async def test_exit_127_tool_result_records_blocker_on_attempt(tmp_path):
     repo = _make_repo(tmp_path)
     db, mgr, record = await _make_manager(
@@ -259,7 +276,7 @@ async def test_exit_127_tool_result_records_blocker_on_attempt(tmp_path):
         await db.close()
 
 
-@pytest.mark.asyncio
+@_run
 async def test_successful_command_records_no_blocker(tmp_path):
     repo = _make_repo(tmp_path)
     ok_result = {
@@ -286,7 +303,7 @@ async def test_successful_command_records_no_blocker(tmp_path):
 # (b) commit discipline applied on the completion path
 # ---------------------------------------------------------------------------
 
-@pytest.mark.asyncio
+@_run
 async def test_completion_applies_commit_discipline(tmp_path):
     repo = _make_repo(tmp_path)
     db, mgr, record = await _make_manager(
@@ -313,7 +330,7 @@ async def test_completion_applies_commit_discipline(tmp_path):
         await db.close()
 
 
-@pytest.mark.asyncio
+@_run
 async def test_clean_tree_completion_makes_no_commit(tmp_path):
     repo = _make_repo(tmp_path)
     db, mgr, record = await _make_manager(tmp_path, repo, [[COMPLETED]])
@@ -331,7 +348,7 @@ async def test_clean_tree_completion_makes_no_commit(tmp_path):
 # (c) wip(<attempt-id>) snapshot on the failure path
 # ---------------------------------------------------------------------------
 
-@pytest.mark.asyncio
+@_run
 async def test_failure_takes_wip_snapshot(tmp_path):
     repo = _make_repo(tmp_path)
     db, mgr, record = await _make_manager(
@@ -359,7 +376,7 @@ async def test_failure_takes_wip_snapshot(tmp_path):
         await db.close()
 
 
-@pytest.mark.asyncio
+@_run
 async def test_non_git_workspace_skips_policies_without_error(tmp_path):
     plain = tmp_path / "plain"
     plain.mkdir()
