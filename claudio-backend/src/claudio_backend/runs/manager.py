@@ -162,6 +162,20 @@ _TERMINAL_FAILURE_CODES = frozenset(
     }
 )
 
+# Residual oversized-stdout failures. The shared subprocess runner now
+# truncates a stdout line above MAX_LINE_CHARS with an explicit marker
+# (claudio_backend.engine.process.truncate_line) instead of raising, so this
+# error should no longer fire. If one still surfaces, it is a property of the
+# child's chatty output -- not a fixed misconfiguration -- so it must stay
+# retryable instead of terminalizing as engine_config_error.
+_STDOUT_OVERFLOW_MARKERS = ("stdout line exceeded", "runaway output")
+
+
+def _is_stdout_overflow_error(err: dict) -> bool:
+    """True when an engine error dict is a residual oversized-stdout failure."""
+    message = str(err.get("message") or "").lower()
+    return any(marker in message for marker in _STDOUT_OVERFLOW_MARKERS)
+
 
 class BudgetExceededError(Exception):
     """Raised when a session's cumulative spend reaches ``max_budget_usd``."""
@@ -1310,7 +1324,7 @@ class RunManager:
             # kind == "failed"
             err = data.get("error") or {}
             code = err.get("code", "engine_error")
-            retryable = bool(err.get("retryable", False))
+            retryable = bool(err.get("retryable", False)) or _is_stdout_overflow_error(err)
             if code == "cancelled":
                 await self._finalize_cancelled(record)
                 return
@@ -1420,7 +1434,7 @@ class RunManager:
             # so a hard-down dependency doesn't spin the loop.
             if (
                 record.approval_mode == "off"
-                and code not in _TERMINAL_FAILURE_CODES
+                and (code not in _TERMINAL_FAILURE_CODES or _is_stdout_overflow_error(err))
                 and not (
                     budget > 0
                     and (
@@ -1541,7 +1555,7 @@ class RunManager:
                 return
             err = data.get("error") or {}
             code = err.get("code", "engine_error")
-            retryable = bool(err.get("retryable", False))
+            retryable = bool(err.get("retryable", False)) or _is_stdout_overflow_error(err)
             if code == "cancelled":
                 await self._finalize_cancelled(record)
                 return
@@ -1638,7 +1652,7 @@ class RunManager:
                 continue
             if (
                 record.approval_mode == "off"
-                and code not in _TERMINAL_FAILURE_CODES
+                and (code not in _TERMINAL_FAILURE_CODES or _is_stdout_overflow_error(err))
                 and not (
                     budget > 0
                     and (

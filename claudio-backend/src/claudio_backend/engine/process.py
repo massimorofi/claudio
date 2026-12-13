@@ -9,8 +9,10 @@ timeout, and cancellation that terminates the whole process tree after a grace
 period.
 
 Adapters read the child's stdout line-by-line (bounded line length) and turn
-each line into engine events; malformed/oversized input surfaces as an error the
-adapter can turn into a ``run_failed``, never a fabricated success.
+each line into engine events; malformed input surfaces as an error the adapter
+can turn into a ``run_failed``, never a fabricated success. A single oversized
+line is truncated with an explicit marker (see :func:`truncate_line`) so a
+chatty tool result degrades the captured output instead of aborting the run.
 """
 from __future__ import annotations
 
@@ -26,8 +28,27 @@ from typing import AsyncIterator
 logger = logging.getLogger("claudio.engine.process")
 
 # Guardrails so a chatty or misbehaving CLI cannot exhaust memory.
-MAX_LINE_CHARS = 1_000_000          # a single stdout line larger than this is an error
+MAX_LINE_CHARS = 1_000_000          # a single stdout line larger than this is truncated
 DEFAULT_GRACE_SECONDS = 5.0
+
+
+def truncation_marker(max_line_chars: int) -> str:
+    """The explicit marker appended to a truncated oversized stdout line."""
+    return f"...[TRUNCATED: stdout line exceeded {max_line_chars} chars]"
+
+
+def truncate_line(line: str, max_line_chars: int) -> str:
+    """Trim an oversized stdout line to ``max_line_chars`` and mark it truncated.
+
+    An oversized line used to raise :class:`ProcessError`, which surfaced as a
+    non-retryable 500 and killed the whole run over one chatty tool result.
+    Truncating keeps the request alive and leaves an explicit marker in the
+    captured output so the dropped content is visible, not silently lost. The
+    returned line is at most ``max_line_chars`` characters long.
+    """
+    marker = truncation_marker(max_line_chars)
+    keep = max(0, max_line_chars - len(marker))
+    return line[:keep] + marker
 
 
 class ProcessError(Exception):
@@ -74,9 +95,11 @@ async def stream_lines(
 ) -> AsyncIterator[str]:
     """Launch ``argv`` and yield stdout lines, enforcing a total timeout.
 
-    Raises :class:`ProcessError` on launch failure or an oversized line. The
-    caller drives this with ``async for``; cancelling the consumer (or the
-    enclosing task) terminates the child via :func:`terminate_tree`.
+    Raises :class:`ProcessError` on launch failure. A single line larger than
+    ``max_line_chars`` is truncated with an explicit marker (see
+    :func:`truncate_line`) instead of failing the run. The caller drives this
+    with ``async for``; cancelling the consumer (or the enclosing task)
+    terminates the child via :func:`terminate_tree`.
     """
     if not argv or not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
         raise ProcessError("argv must be a non-empty list of strings")
@@ -90,10 +113,10 @@ async def stream_lines(
             stderr=asyncio.subprocess.PIPE,
             # asyncio's default 64 KiB stream limit aborts readline() with a raw
             # LimitOverrunError before the max_line_chars guard below can
-            # classify an oversized line (an NDJSON event carrying a large tool
-            # result then surfaced as an opaque 500). Size the buffer above the
-            # app-level guard; 4x because limit is bytes and the guard counts
-            # decoded chars (multibyte UTF-8).
+            # truncate an oversized line (an NDJSON event carrying a large tool
+            # result would otherwise surface as an opaque 500). Size the buffer
+            # above the app-level guard; 4x because limit is bytes and the guard
+            # counts decoded chars (multibyte UTF-8).
             limit=4 * max_line_chars,
             # Own process group so cancellation can signal the whole tree with
             # killpg without touching the backend's own process group.
@@ -123,9 +146,11 @@ async def stream_lines(
                 break
             line = raw.decode("utf-8", errors="replace").rstrip("\n")
             if len(line) > max_line_chars:
-                raise ProcessError(
-                    f"stdout line exceeded {max_line_chars} chars (possible runaway output)"
+                logger.warning(
+                    "truncating stdout line of %d chars to %d (possible runaway output)",
+                    len(line), max_line_chars,
                 )
+                line = truncate_line(line, max_line_chars)
             if line.strip():
                 yield line
         # stdout reached EOF: the child is done (or nearly). A CLI that fails
