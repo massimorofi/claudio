@@ -12,7 +12,10 @@ sibling manager tests) against a scratch git workspace, then asserts the
 module was actually exercised:
 
 (a) an exit-127 tool result attaches the module's blocker text to the
-    attempt state (``record.environment_blockers``),
+    attempt state (``record.environment_blockers``) and propagates it into
+    the attempt's final report (``run_completed`` frame) and status
+    (persisted ``turn_status``), even when the agent-authored report omits
+    it,
 (b) the completion path applies commit discipline (a dirty tree lands as the
     deterministic ``task(<attempt-id>)`` commit on the branch),
 (c) the failure path snapshots the dirty tree as ``wip(<attempt-id>)``.
@@ -234,6 +237,25 @@ def _dirty(workspace: Path):
     return work
 
 
+def _final_turn_status(mgr, session_id: str = "s1") -> dict:
+    """The last persisted ``turn_status`` entry — the attempt's final status."""
+    entries = [
+        entry
+        for entry in mgr.session_store.read(session_id)
+        if entry.get("type") == "turn_status"
+    ]
+    assert entries, "no turn_status persisted for the attempt"
+    return entries[-1]
+
+
+def _published_frame(record, event_name: str) -> dict:
+    """The SSE frame the manager published for ``event_name`` (final report)."""
+    for _seq, event in record.events:
+        if event.get("event") == event_name:
+            return event
+    raise AssertionError(f"no {event_name!r} frame was published")
+
+
 # ---------------------------------------------------------------------------
 # Wiring: the manager really uses the three modules (not a re-implementation)
 # ---------------------------------------------------------------------------
@@ -272,6 +294,18 @@ async def test_exit_127_tool_result_records_blocker_on_attempt(tmp_path):
         assert executor.blocker_for((MISSING_TOOL, "--version")) == (
             command_blocker.blocker_message(MISSING_TOOL)
         )
+        # The recorded blocker is propagated into the attempt's final report
+        # and status even though the agent-authored report ("all done") omits
+        # it: the run_completed frame carries it and so does the persisted
+        # turn status.
+        blocker = command_blocker.blocker_message(MISSING_TOOL)
+        completed_frame = _published_frame(record, "run_completed")
+        assert completed_frame["data"]["summary"]["environment_blockers"] == [
+            blocker
+        ]
+        status = _final_turn_status(mgr)
+        assert status["status"] == "completed"
+        assert status["environment_blockers"] == [blocker]
     finally:
         await db.close()
 
@@ -370,6 +404,14 @@ async def test_failure_takes_wip_snapshot(tmp_path):
         assert not wip_snapshot.is_working_tree_dirty(repo)
         # The blocker observed before the failure is still on the attempt state.
         assert record.environment_blockers == [
+            command_blocker.blocker_message(MISSING_TOOL)
+        ]
+        # …and in the attempt's final status: the run_failed wire shape is
+        # contract-pinned to run_id + error, so the blocker text rides the
+        # persisted turn status instead.
+        status = _final_turn_status(mgr)
+        assert status["status"] == "failed"
+        assert status["environment_blockers"] == [
             command_blocker.blocker_message(MISSING_TOOL)
         ]
     finally:
