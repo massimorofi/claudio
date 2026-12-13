@@ -55,6 +55,27 @@ class ProcessError(Exception):
     """A subprocess could not be launched, produced invalid output, or failed."""
 
 
+# Upstream-API network-unreachable signatures a CLI engine surfaces either as a
+# launch/exit failure or inside an error result line: the host has no route to
+# the provider (EHOSTUNREACH / ENETUNREACH), the connect timed out (ETIMEDOUT),
+# or the CLI's own wording ("No internet route to api.anthropic.com"). These
+# are transient connectivity faults -- unlike a rejected model/endpoint they can
+# succeed on a later attempt -- so they map to the retryable `network_unreachable`
+# code instead of the terminal `engine_config_error`.
+NETWORK_UNREACHABLE_MARKERS = (
+    "ehostunreach",
+    "enetunreach",
+    "etimedout",
+    "no internet route",
+)
+
+
+def is_network_unreachable(message: object) -> bool:
+    """True when an upstream error message reports an unreachable network."""
+    low = str(message or "").lower()
+    return any(marker in low for marker in NETWORK_UNREACHABLE_MARKERS)
+
+
 @dataclass
 class ProcessResult:
     returncode: int
