@@ -1537,6 +1537,17 @@ class RunManager:
         attempt = 0
         used_fallback = False
         state = self._unwrap_checkpoint(state_json)
+        if isinstance(state, dict):
+            # The checkpoint was written when the run paused, i.e. before the
+            # human answered, so it cannot carry the decision. Apply the
+            # caller's answer to the unwrapped state: without this a pause
+            # state with no ``approved`` key would be decoded as "approved" and
+            # a rejected action would silently execute anyway.
+            state = {
+                **state,
+                "approved": decision == "approve",
+                "rejection_reason": rejection_message or "",
+            }
         budget = float(self.config.agent.max_budget_usd or 0.0)
         max_continues = max(0, int(self.config.agent.max_auto_continues or 0))
         total_input = 0

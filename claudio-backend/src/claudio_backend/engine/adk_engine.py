@@ -458,7 +458,9 @@ class AdkPauseState:
             tool_name=data.get("tool_name", "") or "",
             arguments=data.get("arguments", {}) or {},
             hint=data.get("hint", "") or "",
-            approved=bool(data.get("approved", True)),
+            # Deny by default: a persisted pause state says nothing about the
+            # human's answer, so a missing key must never read as consent.
+            approved=bool(data.get("approved", False)),
             rejection_reason=data.get("rejection_reason", "") or "",
         )
 
@@ -1757,10 +1759,12 @@ class AdkEngine:
         if pause.approved:
             response: dict[str, Any] = {"confirmed": True}
         else:
-            response = {
-                "confirmed": False,
-                "reason": pause.rejection_reason or "The user rejected this action.",
-            }
+            # google-adk 2.16 rejects unknown top-level keys in a function
+            # response, so a top-level ``reason`` failed the denied run instead
+            # of letting it complete. The rejection text rides inside the
+            # ADK-accepted ``payload`` key.
+            denial = pause.rejection_reason or "The user rejected this action."
+            response = {"confirmed": False, "payload": {"reason": denial}}
         new_message = types.Content(
             role="user",
             parts=[
