@@ -26,6 +26,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from claudio_core.compaction import Compactor
 from claudio_core.db import Database
 from claudio_core.engine import EngineCheckpoint, ModelSpec, RunRequest, ToolPolicy
@@ -347,3 +349,63 @@ async def test_legacy_raw_state_string_is_left_alone(tmp_path):
     finally:
         await db.close()
     assert engine.resume_states == [raw]
+
+
+# ---------------------------------------------------------------------------
+# 4. The real google-adk ToolConfirmation contract.
+#
+# The rejection is not hypothetical: ``google.adk.tools.tool_confirmation.
+# ToolConfirmation`` is a pydantic model declared with ``extra="forbid"`` and
+# exactly the fields ``hint``, ``confirmed`` and ``payload``. ADK parses the
+# resume FunctionResponse through it, so a top-level ``reason`` key raises
+# ``ValidationError: Extra inputs are not permitted`` and the *denied* run
+# fails instead of completing. These tests feed the engine's real response
+# dicts through the installed ADK to prove both directions.
+# ---------------------------------------------------------------------------
+
+from pydantic import ValidationError  # noqa: E402
+
+from google.adk.tools.tool_confirmation import ToolConfirmation  # noqa: E402
+
+
+def _decode_via_adk(response: dict[str, Any]) -> ToolConfirmation:
+    """Parse a resume response the way ADK does on the confirmation path."""
+    decode = getattr(ToolConfirmation, "from_response_dict", None)
+    if decode is not None:
+        return decode(response)
+    return ToolConfirmation.model_validate(response)  # pragma: no cover
+
+
+def test_adk_accepts_the_deny_response_the_engine_builds(tmp_path, monkeypatch):
+    """The shipped deny response is a valid ADK ToolConfirmation."""
+    state = _pause_dict(approved=False, rejection_reason="not on my machine")
+    response = _capture_resume_response(tmp_path, monkeypatch, state)["response"]
+
+    confirmation = _decode_via_adk(response)
+    assert confirmation.confirmed is False
+    assert confirmation.payload == {"reason": "not on my machine"}
+
+
+def test_adk_rejects_the_legacy_top_level_reason_key(tmp_path, monkeypatch):
+    """The pre-fix shape is what broke the denied run: ADK forbids the key."""
+    legacy = {"confirmed": False, "reason": "not on my machine"}
+
+    with pytest.raises(ValidationError, match="reason"):
+        _decode_via_adk(legacy)
+
+
+def test_adk_accepts_the_approve_response_the_engine_builds(tmp_path, monkeypatch):
+    """The untouched approve branch still decodes cleanly."""
+    response = _capture_resume_response(
+        tmp_path, monkeypatch, _pause_dict(approved=True)
+    )["response"]
+
+    confirmation = _decode_via_adk(response)
+    assert confirmation.confirmed is True
+    assert confirmation.payload is None
+
+
+def test_adk_toolconfirmation_fields_are_exactly_the_accepted_set():
+    """Guard: if ADK ever allows a top-level ``reason``, this test says so."""
+    assert set(ToolConfirmation.model_fields) >= {"confirmed", "payload"}
+    assert "reason" not in ToolConfirmation.model_fields
