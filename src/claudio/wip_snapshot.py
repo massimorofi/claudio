@@ -23,16 +23,20 @@ deliberately does *not* snapshot — committing finished work is the
 completion gate's job (see ``claudio.commit_discipline``), not this module's.
 
 Like the sibling runtime modules this is vendor-free: git is driven through
-``subprocess`` so the policy is testable against real scratch repositories,
-and the committer identity is passed on the command line so the policy never
-depends on the container's git config.
+``subprocess`` so the policy is testable against real scratch repositories, and
+the commit identity comes from the one shared helper
+(:mod:`claudio.vcs.committer`) and is passed on the commit invocation, so the
+policy never depends on the container's git config.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
+
+from .vcs.committer import committer_env, committer_git_args
 
 __all__ = [
     "WipSnapshotError",
@@ -55,20 +59,27 @@ class WipSnapshotError(RuntimeError):
     """A git operation the wip-snapshot policy depends on failed."""
 
 
-#: Committer identity the runtime uses for wip snapshots. The container git
-#: config may carry none, and the failure path must not depend on it.
-COMMIT_CONFIG = (
-    "user.name=Claudio Executor",
-    "user.email=executor@claudio.local",
-    "commit.gpgsign=false",
-)
+# The committer identity for a snapshot is *not* decided here: it comes from the
+# one shared helper, :func:`claudio.vcs.committer.resolve_committer` (explicit
+# per-commit argument > ``settings.git_committer`` > built-in default), and is
+# applied to the commit invocation via :func:`committer_env` and
+# :func:`committer_git_args`. The previous hard-coded ``COMMIT_CONFIG`` tuple
+# lived here and is gone for that reason.
 
 
-def _git(cwd: Path | str, *args: str) -> str:
-    """Run one git command in *cwd* and return trimmed stdout."""
+def _git(cwd: Path | str, *args: str,
+         env: Mapping[str, str] | None = None) -> str:
+    """Run one git command in *cwd* and return trimmed stdout.
+
+    ``env`` is only ever supplied by the commit path (it carries the resolved
+    ``GIT_COMMITTER_*`` / ``GIT_AUTHOR_*`` identity from
+    :func:`claudio.vcs.committer.committer_env`); read-only operations such as
+    ``status``, ``diff`` and ``log`` run with the process environment.
+    """
     proc = subprocess.run(
         ["git", "-C", str(cwd), *args],
         capture_output=True, text=True, check=False,
+        env=dict(os.environ if env is None else env),
     )
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "").strip()
@@ -169,12 +180,17 @@ def ensure_attempt_branch(cwd: Path | str, branch: str,
 
 def snapshot_working_tree(cwd: Path | str, branch: str,
                           attempt_id: str,
-                          base_ref: str = "main") -> dict[str, str] | None:
+                          base_ref: str = "main",
+                          committer: str | None = None) -> dict[str, str] | None:
     """Commit the attempt's working tree on *branch* as ``wip(<attempt-id>)``.
 
     *base_ref* is forwarded to :func:`ensure_attempt_branch`, so a snapshot
     taken before the attempt branch exists still branches from the real
     base ref — the policy never assumes the base is literally ``main``.
+    *committer* is the optional explicit per-commit identity; when it is ``None``
+    the configured ``settings.git_committer`` is used. Either way the identity is
+    resolved by :mod:`claudio.vcs.committer` and applied to the commit invocation,
+    so a snapshot is never attributed to the container's ambient git identity.
     Returns ``{"message", "sha"}`` when a snapshot was needed, or ``None``
     when the tree was already clean (nothing to recover). A failing git
     operation raises :class:`WipSnapshotError` — the failure path must
@@ -184,12 +200,11 @@ def snapshot_working_tree(cwd: Path | str, branch: str,
     if not is_working_tree_dirty(cwd):
         return None
     message = wip_commit_message(attempt_id)
-    config_args: list[str] = []
-    for item in COMMIT_CONFIG:
-        config_args += ["-c", item]
-    _git(cwd, "add", "-A")
-    _git(cwd, *config_args, "commit", "-q", "-m", message)
-    return {"message": message, "sha": _git(cwd, "rev-parse", "HEAD")}
+    env = committer_env(committer)
+    _git(cwd, "add", "-A", env=env)
+    _git(cwd, *committer_git_args(committer), "commit", "-q", "-m", message,
+         env=env)
+    return {"message": message, "sha": _git(cwd, "rev-parse", "HEAD", env=env)}
 
 
 # ---------------------------------------------------------------------------
@@ -223,18 +238,21 @@ def start_attempt(cwd: Path | str, branch: str, attempt_id: str,
 
 
 def fail_attempt(cwd: Path | str, branch: str, attempt_id: str,
-                 base_ref: str = "main") -> AttemptResult:
+                 base_ref: str = "main",
+                 committer: str | None = None) -> AttemptResult:
     """The failure path: snapshot the working tree as ``wip(<attempt-id>)``.
 
     A dirty tree becomes one commit on the attempt branch; a clean tree
     needs no snapshot. *base_ref* is the ref to branch from when the
     attempt branch does not exist yet (the failure can be noticed before
-    :func:`start_attempt` ever created it). A snapshot that git refuses is
-    reported in ``error`` so the caller can surface it — the recovery
-    guarantee must never fail silently.
+    :func:`start_attempt` ever created it). *committer* is the optional explicit
+    per-commit identity forwarded to :func:`snapshot_working_tree`. A snapshot
+    that git refuses is reported in ``error`` so the caller can surface it — the
+    recovery guarantee must never fail silently.
     """
     try:
-        commit = snapshot_working_tree(cwd, branch, attempt_id, base_ref)
+        commit = snapshot_working_tree(cwd, branch, attempt_id, base_ref,
+                                       committer)
     except WipSnapshotError as exc:
         return AttemptResult("failed", attempt_id, branch, error=str(exc))
     return AttemptResult("failed", attempt_id, branch, commit=commit)
@@ -242,7 +260,8 @@ def fail_attempt(cwd: Path | str, branch: str, attempt_id: str,
 
 def run_attempt(cwd: Path | str, branch: str, attempt_id: str,
                 work: Callable[[Path], Any],
-                base_ref: str = "main") -> AttemptResult:
+                base_ref: str = "main",
+                committer: str | None = None) -> AttemptResult:
     """Drive one attempt: start on the branch, run *work*, snapshot on failure.
 
     *work* receives the attempt working tree path. If it raises, the runtime
@@ -250,12 +269,14 @@ def run_attempt(cwd: Path | str, branch: str, attempt_id: str,
     in ``error``; the snapshot commit is reported in ``commit``. If *work*
     returns, the attempt succeeded and no wip snapshot is made — committing
     finished work belongs to the completion gate, not to this policy.
+    *committer* is the optional explicit per-commit identity used for the
+    snapshot; ``None`` falls back to the configured ``settings.git_committer``.
     """
     started = start_attempt(cwd, branch, attempt_id, base_ref)
     try:
         work(Path(cwd))
     except Exception as exc:  # noqa: BLE001 - any failure triggers the snapshot
-        result = fail_attempt(cwd, branch, attempt_id, base_ref)
+        result = fail_attempt(cwd, branch, attempt_id, base_ref, committer)
         result.error = f"attempt {attempt_id} failed: {exc}"
         return result
     return AttemptResult("succeeded", attempt_id, branch,

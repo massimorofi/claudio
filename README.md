@@ -322,6 +322,48 @@ Environment overrides: `CLAUDIO__SECTION__KEY=value`
 **Critical gotcha**: `skills_dir` is cwd-independent; `workspace_dir` is cwd-dependent.
 See [doc/skills.md](./doc/skills.md#3-the-resolution-asymmetry-gotcha).
 
+### Git committer identity — `CLAUDIO_GIT_COMMITTER`
+
+`CLAUDIO_GIT_COMMITTER` is the committer identity for **all** git commits Claudio
+makes, across **every configured backend** — the success-path task commit and the
+failure-path `wip(...)` snapshot both resolve their identity through the one shared
+helper (`src/claudio/vcs/committer.py`), so no backend commits with an ambient or
+hard-coded identity.
+
+| Setting | Default | Read as |
+|---------|---------|---------|
+| `CLAUDIO_GIT_COMMITTER` | `massimorofi` | `settings.git_committer` (`src/claudio/settings.py`) |
+
+The default `massimorofi` applies whenever the variable is unset or blank, so a
+commit is never attributed to whatever `user.name` happens to be configured in the
+container. A bare name is given a synthesized `name@users.noreply.github.com`
+address; `Name <email@host>` and a bare `email@host` are accepted too.
+
+**Override per environment** — layering is built-in default < `.env` < process env,
+so an exported value (shell, CI, Docker Compose) always wins over a stale `.env`:
+
+```bash
+# .env, or exported in the shell / compose environment
+CLAUDIO_GIT_COMMITTER=claudio-bot
+CLAUDIO_GIT_COMMITTER='Claudio Bot <claudio-bot@example.com>'   # name + address
+```
+
+**Override per commit** — pass the `committer` argument at the call site; a non-blank
+argument beats the configured value on every backend:
+
+```python
+commit_before_complete(repo, branch, task_id, base, committer="Retry Bot")
+```
+
+Precedence, highest first: **explicit per-commit `committer` argument** >
+**`CLAUDIO_GIT_COMMITTER`** (process env, then `.env`) > **built-in default
+`massimorofi`**. The focused tests that pin this contract are
+`src/claudio/vcs/tests/test_committer.py`, run with:
+
+```bash
+python -m pytest -q src/claudio/vcs/tests/test_committer.py
+```
+
 ---
 
 ## Skills
