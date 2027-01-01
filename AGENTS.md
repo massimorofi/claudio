@@ -261,6 +261,46 @@ npm install && npm run build && npm test; echo "chain exit=$?"
 Here the evidence that matters is the three exit codes (install, compile,
 tests); the warning text alone says nothing about whether the chain works.
 
+### Resolve a symlinked target directory before writing, and track exactly one copy
+
+When the target directory of a write is a symlink, the write follows the link and
+lands at the resolved physical path while the path you typed still looks correct,
+so git can end up tracking the same file twice: once at the symlink path and once
+at the physical path. Resolve the symlink first, write at the resolved physical
+path, and verify with `git status --porcelain` that exactly one copy of the file
+is tracked.
+
+Rule:
+
+- Resolve the destination before writing (`readlink -f <dir>`, or
+  `Path(dir).resolve()`) and write at the resolved physical path, never at the
+  symlink path you happened to be handed.
+- After the write, run `git status --porcelain` and confirm exactly one path for
+  that file is listed; two entries (symlink path plus physical path) means the
+  same bytes are about to be committed twice and the checkout will disagree with
+  itself.
+- Do not "fix" a duplicate by deleting one copy blindly: keep the physical path as
+  the single tracked copy and turn the symlink path back into a link (or drop it),
+  so the tree has one source of truth.
+
+Example — writing a report into a linked directory:
+
+```bash
+# Wrong: writes through the link, leaving both paths as tracking candidates
+mkdir -p reports && ln -s reports linked_reports
+python3 gen_report.py --out linked_reports/run.md
+git add -A && git status --porcelain    # reports/run.md AND linked_reports/run.md
+
+# Right: resolve first, write at the physical path, then verify one tracked copy
+dir=$(readlink -f linked_reports)       # -> /repo/reports
+python3 gen_report.py --out "$dir/run.md"
+git add -A && git status --porcelain    # exactly one copy of run.md tracked
+```
+
+Here `readlink -f` makes the write land on the physical path the repository
+actually tracks, and the `git status --porcelain` check is what proves exactly one
+copy — not two — is staged before the commit lands.
+
 # Contributor guide
 
 ## Running the tests
