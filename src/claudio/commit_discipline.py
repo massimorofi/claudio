@@ -26,9 +26,10 @@ which applies :func:`commit_before_complete` and only then runs the
 
 Like the sibling runtime modules this is vendor-free: git is driven
 through ``subprocess`` so the policy is testable against real scratch
-repositories, and the committer identity is passed on the command line
-so the policy never depends on the container's git config. The failure
-path counterpart lives in :mod:`claudio.wip_snapshot`.
+repositories, and the commit identity is resolved by the one shared helper
+(:mod:`claudio.vcs.committer`) and passed on the commit invocation, so the
+policy never depends on the container's git config. The failure path
+counterpart lives in :mod:`claudio.wip_snapshot`.
 """
 from __future__ import annotations
 
@@ -37,8 +38,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from .vcs.committer import committer_env, committer_git_args
 from .wip_snapshot import (
-    COMMIT_CONFIG,
     _git,
     ensure_attempt_branch,
     is_working_tree_dirty,
@@ -75,7 +76,8 @@ def task_commit_message(task_id: str) -> str:
 # ---------------------------------------------------------------------------
 
 def commit_before_complete(cwd: Path | str, branch: str, task_id: str,
-                           base_ref: str = "main") -> dict[str, str] | None:
+                           base_ref: str = "main",
+                           committer: str | None = None) -> dict[str, str] | None:
     """Enforce the commit policy at task completion, before the gate runs.
 
     Make *branch* current, inspect the working tree and, when it is dirty,
@@ -85,17 +87,24 @@ def commit_before_complete(cwd: Path | str, branch: str, task_id: str,
     is unconditional: a dirty tree always produces a commit; a failing git
     operation raises :class:`CommitDisciplineError` rather than being
     swallowed.
+
+    *committer* is the optional explicit per-commit identity. It is resolved by
+    the one shared helper (:func:`claudio.vcs.committer.resolve_committer`:
+    explicit argument > ``settings.git_committer`` > built-in default) and
+    applied to this commit invocation through ``GIT_COMMITTER_NAME`` /
+    ``GIT_COMMITTER_EMAIL`` plus the matching ``user.name`` / ``user.email``
+    overrides, so the completion commit is never attributed to the container's
+    ambient git identity.
     """
     ensure_attempt_branch(cwd, branch, base_ref)
     if not is_working_tree_dirty(cwd):
         return None
     message = task_commit_message(task_id)
-    config_args: list[str] = []
-    for item in COMMIT_CONFIG:
-        config_args += ["-c", item]
-    _git(cwd, "add", "-A")
-    _git(cwd, *config_args, "commit", "-q", "-m", message)
-    return {"message": message, "sha": _git(cwd, "rev-parse", "HEAD")}
+    env = committer_env(committer)
+    _git(cwd, "add", "-A", env=env)
+    _git(cwd, *committer_git_args(committer), "commit", "-q", "-m", message,
+         env=env)
+    return {"message": message, "sha": _git(cwd, "rev-parse", "HEAD", env=env)}
 
 
 def completion_gate(cwd: Path | str, branch: str,
@@ -123,14 +132,17 @@ class CompletionOutcome:
 def complete_task(cwd: Path | str, branch: str, task_id: str,
                   base_ref: str = "main",
                   gate: Callable[..., dict[str, Any]] | None = None,
+                  committer: str | None = None,
                   ) -> CompletionOutcome:
     """Complete a task: commit first, then the gate — in that order.
 
     :func:`commit_before_complete` always runs before the gate, so a dirty
     working tree can no longer reach the gate as ``no commit on branch``.
     *gate* is injectable for tests and defaults to :func:`completion_gate`.
+    *committer* is the optional explicit per-commit identity forwarded to the
+    commit (resolved by the shared committer helper when ``None``).
     """
-    commit = commit_before_complete(cwd, branch, task_id, base_ref)
+    commit = commit_before_complete(cwd, branch, task_id, base_ref, committer)
     verdict = (gate or completion_gate)(cwd, branch, base_ref)
     status = "completed" if verdict.get("ok") else "refused"
     return CompletionOutcome(status=status, commit=commit, gate=verdict)
@@ -217,12 +229,15 @@ def advance_turn(text: str, tool_actions: Iterable[Any],
                  cwd: Path | str, branch: str, task_id: str,
                  base_ref: str = "main",
                  gate: Callable[..., dict[str, Any]] | None = None,
+                 committer: str | None = None,
                  ) -> TurnOutcome:
     """Drive one finishing turn through the runtime.
 
     A narration-only turn continues — the gate is never reached and no
     commit is made. Any other turn completes through
     :func:`complete_task` (commit-before-complete, then the gate).
+    *committer* is the optional explicit per-commit identity used for the
+    completion commit; ``None`` falls back to ``settings.git_committer``.
     """
     if is_narration_only_turn(text, tool_actions):
         return TurnOutcome(
@@ -232,7 +247,7 @@ def advance_turn(text: str, tool_actions: Iterable[Any],
                     "yielding to the gate"),
         )
     outcome = complete_task(cwd, branch, task_id, base_ref=base_ref,
-                            gate=gate)
+                            gate=gate, committer=committer)
     return TurnOutcome(
         action="complete",
         reason=outcome.status,
