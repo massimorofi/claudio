@@ -28,8 +28,8 @@ Claudio configuration.
 From the repository root:
 
 ```bash
-# 1. Install the one dependency (the Textual terminal-UI library)
-python3 -m pip install -r requirements-tui.txt
+# 1. Install the TUI and its one dependency (the Textual terminal-UI library)
+python3 -m pip install -e ".[tui]"
 
 # 2. Launch the TUI, pointed at the backend's config file
 PYTHONPATH=src:claudio-core/src:claudio-backend/src \
@@ -352,7 +352,8 @@ the Claudio backend with that engine's command-line program baked in).
 - **A dropdown is missing a value you expected** — dropdowns for `roles.*`
   and `llm.fallback_model` are built from what is already in your config;
   add the profile/model in the `model_profiles` / `llm` tabs first.
-- **The TUI will not start** — check you installed `requirements-tui.txt` and
+- **The TUI will not start** — check you installed the `tui` extra
+  (`python3 -m pip install -e ".[tui]"`) and
   set `PYTHONPATH` as in [Install and launch](#install-and-launch).
 - **Changes not taking effect** — the backend reads its config at startup;
   restart it after saving.
