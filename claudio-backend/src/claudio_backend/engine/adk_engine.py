@@ -1759,7 +1759,7 @@ class AdkEngine:
         if pause.approved:
             response: dict[str, Any] = {"confirmed": True}
         else:
-            # google-adk 2.16 rejects unknown top-level keys in a function
+            # google-adk rejects unknown top-level keys in a function
             # response, so a top-level ``reason`` failed the denied run instead
             # of letting it complete. The rejection text rides inside the
             # ADK-accepted ``payload`` key.

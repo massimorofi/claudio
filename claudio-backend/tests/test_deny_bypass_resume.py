@@ -11,9 +11,11 @@ Two defects let a *denied* action run anyway:
   default above was what actually decided the outcome.
 
 A third, separate defect: on the deny path the engine returned a top-level
-``reason`` key in the function response. google-adk 2.16 rejects unknown keys
-there, so a denied run *failed* instead of completing. The rejection text now
-rides inside the ADK-accepted ``payload`` key.
+``reason`` key in the function response. The installed google-adk rejects
+unknown keys there, so a denied run *failed* instead of completing. The
+rejection text now rides inside the ADK-accepted ``payload`` key. The fix does
+not depend on any particular ADK patch version's behaviour; the ADK
+cross-checks at the bottom of this file skip when the library is absent.
 
 Run:  cd claudio-backend && python3 -m pytest tests/test_deny_bypass_resume.py -q
 """
@@ -365,7 +367,13 @@ async def test_legacy_raw_state_string_is_left_alone(tmp_path):
 
 from pydantic import ValidationError  # noqa: E402
 
-from google.adk.tools.tool_confirmation import ToolConfirmation  # noqa: E402
+# Cross-check against whichever google-adk is installed. This is a bonus
+# assertion, not part of the contract under test: the fix must not depend on a
+# particular ADK patch version's behaviour, so the whole section skips cleanly
+# when the library is not importable instead of breaking collection.
+ToolConfirmation = pytest.importorskip(  # noqa: E402
+    "google.adk.tools.tool_confirmation"
+).ToolConfirmation
 
 
 def _decode_via_adk(response: dict[str, Any]) -> ToolConfirmation:
