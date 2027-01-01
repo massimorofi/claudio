@@ -64,6 +64,14 @@ from claudio_core.tools.registry import select_tool_names
 from ..errors import ApiError
 from ..model_health import profile_name_for_role
 from ..paths import resolve_workspace_dir
+from ..engine.error_taxonomy import (
+    TERMINAL_FAILURE_CODES,
+    error_detail,
+    is_retryable,
+    is_retryable_message,
+    message_matches_code,
+    retryability_for_error,
+)
 
 # Attempt-runtime policies: the three runtime modules under ``src/claudio``
 # (exit-127 command blocker, commit discipline, wip snapshot) are wired into
@@ -171,18 +179,11 @@ REPLAN_PROMPT = (
 # agent keeps going through recoverable failures -- these stop the run: a
 # rejected credential, a rejected input, an exhausted budget or a corrupt
 # resume state will fail exactly the same way on the next attempt.
-_TERMINAL_FAILURE_CODES = frozenset(
-    {
-        "cancelled",
-        "budget_exceeded",
-        "llm_auth_error",
-        "input_rejected",
-        "bad_resume_state",
-        # CLI-engine launch/exit failures and provider-rejected model or
-        # endpoint: identical on every retry, so replanning would loop forever.
-        "engine_config_error",
-    }
-)
+#
+# The set is derived from the shared taxonomy (the rows that declare
+# ``replan_terminal``), so this module holds no code list of its own. The alias
+# keeps the private name the existing run-manager tests import.
+_TERMINAL_FAILURE_CODES = TERMINAL_FAILURE_CODES
 
 # Residual oversized-stdout failures. The shared subprocess runner now
 # truncates a stdout line above MAX_LINE_CHARS with an explicit marker
@@ -190,32 +191,32 @@ _TERMINAL_FAILURE_CODES = frozenset(
 # error should no longer fire. If one still surfaces, it is a property of the
 # child's chatty output -- not a fixed misconfiguration -- so it must stay
 # retryable instead of terminalizing as engine_config_error.
-_STDOUT_OVERFLOW_MARKERS = ("stdout line exceeded", "runaway output")
-
-
+#
+# The message markers themselves live on the taxonomy row, so this is a lookup
+# against the shared table rather than a local copy of the signature.
 def _is_stdout_overflow_error(err: dict) -> bool:
     """True when an engine error dict is a residual oversized-stdout failure."""
-    message = str(err.get("message") or "").lower()
-    return any(marker in message for marker in _STDOUT_OVERFLOW_MARKERS)
+    return message_matches_code(err.get("message"), "stdout_overflow")
 
 
 # Upstream-API network-unreachable signatures (no route to the provider, connect
 # timeout). The CLI-engine adapters map these to the distinct `network_unreachable`
-# code, but the retryability table keeps its own copy of the markers so an error
-# that surfaces with the old engine_config_error code -- or from an engine that
-# does not classify upstreams -- is still retried instead of terminalized.
-_NETWORK_UNREACHABLE_MARKERS = (
-    "ehostunreach",
-    "enetunreach",
-    "etimedout",
-    "no internet route",
-)
-
-
+# code, and an error that surfaces with the old engine_config_error code -- or from
+# an engine that does not classify upstreams -- is still retried instead of
+# terminalized, because the signature resolves through the shared table.
 def _is_network_unreachable_error(err: dict) -> bool:
     """True when an engine error dict reports an unreachable upstream network."""
-    message = str(err.get("message") or "").lower()
-    return any(marker in message for marker in _NETWORK_UNREACHABLE_MARKERS)
+    return message_matches_code(err.get("message"), "network_unreachable")
+
+
+def _retryability(err: dict) -> bool:
+    """The run manager's retryability answer for one engine error dict.
+
+    Delegated whole to :mod:`claudio_backend.engine.error_taxonomy`: the manager
+    owns the *decision* (retry / replan / terminalize) and no part of the
+    code→retryability *definition*.
+    """
+    return retryability_for_error(err)
 
 
 class BudgetExceededError(Exception):
@@ -371,7 +372,11 @@ class RunManager:
                 cp = EngineCheckpoint.from_dict(parsed)
                 cp.validate_for(self._engine_id())
             except CheckpointError as exc:
-                raise EngineError("bad_resume_state", str(exc), retryable=False) from exc
+                raise EngineError(
+                    "bad_resume_state",
+                    str(exc),
+                    retryable=is_retryable("bad_resume_state"),
+                ) from exc
             return cp.payload
         return state_json
 
@@ -1377,11 +1382,7 @@ class RunManager:
             # kind == "failed"
             err = data.get("error") or {}
             code = err.get("code", "engine_error")
-            retryable = (
-                bool(err.get("retryable", False))
-                or _is_stdout_overflow_error(err)
-                or _is_network_unreachable_error(err)
-            )
+            retryable = _retryability(err)
             if code == "cancelled":
                 await self._finalize_cancelled(record)
                 return
@@ -1493,8 +1494,7 @@ class RunManager:
                 record.approval_mode == "off"
                 and (
                     code not in _TERMINAL_FAILURE_CODES
-                    or _is_stdout_overflow_error(err)
-                    or _is_network_unreachable_error(err)
+                    or is_retryable_message(err.get("message"))
                 )
                 and not (
                     budget > 0
@@ -1616,11 +1616,7 @@ class RunManager:
                 return
             err = data.get("error") or {}
             code = err.get("code", "engine_error")
-            retryable = (
-                bool(err.get("retryable", False))
-                or _is_stdout_overflow_error(err)
-                or _is_network_unreachable_error(err)
-            )
+            retryable = _retryability(err)
             if code == "cancelled":
                 await self._finalize_cancelled(record)
                 return
@@ -1719,8 +1715,7 @@ class RunManager:
                 record.approval_mode == "off"
                 and (
                     code not in _TERMINAL_FAILURE_CODES
-                    or _is_stdout_overflow_error(err)
-                    or _is_network_unreachable_error(err)
+                    or is_retryable_message(err.get("message"))
                 )
                 and not (
                     budget > 0
@@ -1780,11 +1775,10 @@ class RunManager:
         return (
             "failed",
             {
-                "error": {
-                    "code": "engine_ended",
-                    "message": "Engine stream ended without a terminal event",
-                    "retryable": False,
-                }
+                "error": error_detail(
+                    "engine_ended",
+                    "Engine stream ended without a terminal event",
+                )
             },
         )
 
@@ -1814,11 +1808,10 @@ class RunManager:
         return (
             "failed",
             {
-                "error": {
-                    "code": "engine_ended",
-                    "message": "Engine resume stream ended without a terminal event",
-                    "retryable": False,
-                }
+                "error": error_detail(
+                    "engine_ended",
+                    "Engine resume stream ended without a terminal event",
+                )
             },
         )
 
@@ -2562,11 +2555,7 @@ class RunManager:
                 "event": EventName.RUN_FAILED.value,
                 "data": {
                     "run_id": record.run_id,
-                    "error": {
-                        "code": code,
-                        "message": record.error_message,
-                        "retryable": False,
-                    },
+                    "error": error_detail(code, record.error_message),
                 },
             },
         )
@@ -2600,11 +2589,7 @@ class RunManager:
                 "event": EventName.RUN_FAILED.value,
                 "data": {
                     "run_id": record.run_id,
-                    "error": {
-                        "code": "cancelled",
-                        "message": "Run cancelled",
-                        "retryable": False,
-                    },
+                    "error": error_detail("cancelled", "Run cancelled"),
                 },
             },
         )
@@ -2840,29 +2825,45 @@ def _is_context_overflow(exc: Exception) -> bool:
     )
 
 
-def _classify_error(exc: Exception) -> tuple[str, bool]:
+def _error_code_for(exc: Exception) -> str:
+    """Derive the engine error code for an exception.
+
+    Only the *code* is decided here. Retryability is a property of the code and
+    lives in :mod:`claudio_backend.engine.error_taxonomy`, so this module keeps no
+    code→retryability literal of its own.
+    """
     name = type(exc).__name__
     msg = str(exc).lower()
     if isinstance(exc, BudgetExceededError):
-        return "budget_exceeded", False
+        return "budget_exceeded"
     if "max_turns" in name.lower() or "max turns" in msg:
-        return "max_turns_exceeded", False
+        return "max_turns_exceeded"
     if _is_context_overflow(exc):
-        return "context_overflow", False
+        return "context_overflow"
     if "auth" in msg or "api key" in msg or "401" in msg:
-        return "llm_auth_error", False
+        return "llm_auth_error"
     if "429" in msg or "rate limit" in msg:
-        return "llm_unavailable", True
+        return "llm_unavailable"
     if "503" in msg or "overloaded" in msg:
-        return "llm_unavailable", True
+        return "llm_unavailable"
     if "connection" in msg or "timeout" in msg:
-        return "llm_unavailable", True
+        return "llm_unavailable"
     if "guardrail" in name.lower() or "tripwire" in msg:
-        return "input_rejected", False
+        return "input_rejected"
     status = getattr(exc, "status_code", None)
     if isinstance(status, int) and 500 <= status <= 599:
-        return "llm_unavailable", True
-    return "internal_error", False
+        return "llm_unavailable"
+    return "internal_error"
+
+
+def _classify_error(exc: Exception) -> tuple[str, bool]:
+    """Map an exception to ``(code, retryable)``.
+
+    The code comes from :func:`_error_code_for`; the retryability is resolved
+    through the shared taxonomy table, never from a local literal.
+    """
+    code = _error_code_for(exc)
+    return code, is_retryable(code)
 
 
 __all__ = ["RunManager", "RunRecord", "BudgetExceededError"]

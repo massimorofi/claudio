@@ -79,6 +79,7 @@ from claudio_core.skill_loader import build_skill_functions, scan_skills
 from claudio_core.tools.registry import TOOL_FUNCTIONS, TOOL_META, needs_approval_for
 
 from ..paths import resolve_skills_dir, workspace_state_dir
+from .error_taxonomy import error_detail, is_retryable
 
 logger = logging.getLogger(__name__)
 
@@ -449,7 +450,7 @@ class AdkPauseState:
             raise EngineError(
                 "bad_resume_state",
                 f"Pause state is not an ADK confirmation (got {data.get('kind')!r})",
-                retryable=False,
+                retryable=is_retryable("bad_resume_state"),
             )
         return cls(
             confirmation_id=data["confirmation_id"],
@@ -1918,7 +1919,7 @@ class AdkEngine:
                 if request.run_id in self._cancelled:
                     self._record_run_cancellation(request)
                     await agen.aclose()
-                    yield _failed(request.run_id, "cancelled", "Run cancelled by user", False)
+                    yield _failed(request.run_id, "cancelled", "Run cancelled by user")
                     self._cancel_guards.pop(request.run_id, None)
                     return
 
@@ -2023,11 +2024,10 @@ class AdkEngine:
                             "event": EventName.RUN_FAILED.value,
                             "data": {
                                 "run_id": request.run_id,
-                                "error": {
-                                    "code": "max_turns_exceeded",
-                                    "message": f"Run stopped after {turns} turns (max_turns reached)",
-                                    "retryable": False,
-                                },
+                                "error": error_detail(
+                                    "max_turns_exceeded",
+                                    f"Run stopped after {turns} turns (max_turns reached)",
+                                ),
                                 "usage": {
                                     "input_tokens": input_tokens,
                                     "output_tokens": output_tokens,
@@ -2049,12 +2049,11 @@ class AdkEngine:
             raise
         except Exception as exc:  # noqa: BLE001 - surface as run_failed
             logger.exception("ADK run failed")
-            code, retryable = _classify_engine_error(exc)
+            code, _retryable = _classify_engine_error(exc)
             yield _failed(
                 request.run_id,
                 code,
                 str(exc) or exc.__class__.__name__,
-                retryable,
             )
             return
 
@@ -2076,15 +2075,24 @@ class AdkEngine:
         }
 
 
-def _failed(run_id: str, code: str, message: str, retryable: bool) -> dict[str, Any]:
+def _failed(run_id: str, code: str, message: str) -> dict[str, Any]:
+    """Build a ``run_failed`` event.
+
+    ``retryable`` is resolved by :mod:`claudio_backend.engine.error_taxonomy`, so
+    this module never pairs an error code with a retryability of its own.
+    """
     return {
         "event": EventName.RUN_FAILED.value,
-        "data": {"run_id": run_id, "error": {"code": code, "message": message, "retryable": retryable}},
+        "data": {"run_id": run_id, "error": error_detail(code, message)},
     }
 
 
 def _classify_engine_error(exc: Exception) -> tuple[str, bool]:
     """Map an engine exception to ``(code, retryable)``.
+
+    The code is derived here; the retryability is **not** -- it comes from
+    :data:`claudio_backend.engine.error_taxonomy.ERROR_RETRYABILITY` via
+    :func:`is_retryable`, so this module holds no code→retryability literal.
 
     A context overflow is surfaced as ``context_overflow`` (non-retryable as
     a blind retry: the same bloated prompt would overflow again) so the run
@@ -2100,18 +2108,21 @@ def _classify_engine_error(exc: Exception) -> tuple[str, bool]:
     a bad API key would spin forever.
     """
     if is_context_overflow(exc):
-        return "context_overflow", False
-    msg = str(exc).lower()
-    if (
-        "401" in msg
-        or "403" in msg
-        or "unauthorized" in msg
-        or "invalid api key" in msg
-        or "incorrect api key" in msg
-        or "invalid_api_key" in msg
-    ):
-        return "llm_auth_error", False
-    return "engine_error", True
+        code = "context_overflow"
+    else:
+        msg = str(exc).lower()
+        if (
+            "401" in msg
+            or "403" in msg
+            or "unauthorized" in msg
+            or "invalid api key" in msg
+            or "incorrect api key" in msg
+            or "invalid_api_key" in msg
+        ):
+            code = "llm_auth_error"
+        else:
+            code = "engine_error"
+    return code, is_retryable(code)
 
 
 def create_engine(
@@ -2136,7 +2147,7 @@ def create_engine(
     raise EngineError(
         "unknown_engine",
         f"Unknown engine {selected!r}; this build provides 'adk'.",
-        retryable=False,
+        retryable=is_retryable("unknown_engine"),
     )
 
 
