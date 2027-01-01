@@ -1,0 +1,15 @@
+# claudio-backend test requirements.
+#
+# This is the flat list the test gate installs from, so the manifest -- not
+# whatever the container image happens to carry -- decides what the test
+# environment contains. The version floors live in pyproject.toml under
+# [project.optional-dependencies].dev; keep the two lists in sync.
+#
+# pytest-asyncio is what makes the suite's @pytest.mark.asyncio markers (and
+# the bare `async def` tests under asyncio_mode = "auto") resolve. Without it
+# those coroutines are collected and skipped instead of run, so the async
+# coverage silently disappears.
+pytest
+pytest-asyncio
+pytest-env
+import-linter

@@ -26,7 +26,15 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
-    "pytest-asyncio>=0.23",
+    # The async test support this suite depends on (@pytest.mark.asyncio and the
+    # bare `async def` tests) is declared here rather than left to whatever the
+    # container image happens to carry. The floor is 1.0 because that is the
+    # line that supports pytest 9; a 0.2x resolution predates pytest 9 support.
+    "pytest-asyncio>=1.0,<2",
+    # Lets [tool.pytest.ini_options] `env` pin test-only environment variables,
+    # so the suite cannot inherit operator-level container settings. See `env`
+    # below for the value that needs pinning.
+    "pytest-env>=1.0",
     "import-linter>=2.0",
 ]
 
@@ -34,7 +42,25 @@ dev = [
 where = ["src"]
 
 [tool.pytest.ini_options]
+# Async tests resolve through pytest-asyncio (declared in [project.optional-dependencies].dev).
+# "auto" is the mode this suite is written for: the 140+ explicit
+# @pytest.mark.asyncio markers keep working, and bare `async def` tests are
+# collected too instead of being silently skipped.
 asyncio_mode = "auto"
+# pytest-asyncio 1.x warns on every run until this is pinned. "function" is the
+# plugin's future default and matches every async fixture in this suite
+# (test_e2e.env and test_capture_slice's fixture are both function-scoped).
+asyncio_default_fixture_loop_scope = "function"
+# Test hermeticity (needs pytest-env, declared above). The container exports
+# CLAUDIO__AGENT__WORKSPACE_ALLOWED_ROOTS as an operator-level allowlist, and
+# claudio-core reads it through pydantic-settings. A test that writes its own
+# config without that key therefore inherits the operator value, and the
+# backend rejects the test's temp workspace under /tmp with
+# "not inside any allowed root" -> 422 on POST /api/v1/chat/stream. Pin the
+# documented default (empty list = no restriction) for the test session; tests
+# that exercise the allowlist set `workspace_allowed_roots` in the config they
+# write themselves (test_create_session_endpoint.py, test_patch_session_title.py).
+env = ["CLAUDIO__AGENT__WORKSPACE_ALLOWED_ROOTS=[]"]
 # The repository root carries a `tests -> claudio-backend/tests` symlink.
 # Pin collection to the real directory so the same files can never be
 # collected twice (once through the symlink, once through the real path).
