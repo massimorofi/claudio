@@ -250,8 +250,8 @@ The **configuration TUI** (`claudio_tui`) is a tabbed terminal form for every
 not free text — plus a **docker** tab that builds the engine images.
 
 ```bash
-# 1. Install the TUI dependency (Textual)
-python3 -m pip install -r requirements-tui.txt
+# 1. Install the TUI and its dependency (Textual) through the package extra
+python3 -m pip install -e ".[tui]"
 
 # 2. Launch it against the backend config file
 PYTHONPATH=src:claudio-core/src:claudio-backend/src \

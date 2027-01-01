@@ -1,0 +1,39 @@
+# Root packaging for the Claudio terminal UI (src/claudio_tui).
+#
+# The TUI used to be installed from a loose requirements file
+# (requirements-tui.txt, now deleted). It now ships as one installable unit:
+#
+#   python3 -m pip install -e ".[tui]"
+#   claudio --config config/config.json
+#
+# Engine packaging lives beside each package (claudio-core/, claudio-backend/,
+# claudio-gateway/); this file only packages the TUI.
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "claudio-tui"
+version = "0.1.0"
+description = "Claudio's configuration terminal UI: browse and edit every config variable, plus engine image builds."
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+# Every requirement ported from requirements-tui.txt, in PEP 508 form. The UI
+# tests skip themselves (pytest.importorskip("textual")) when this is not
+# installed; nothing in the test suite installs it automatically.
+tui = [
+    "textual>=8.0",
+]
+
+[project.scripts]
+claudio = "claudio_tui.app:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["claudio_tui*"]
