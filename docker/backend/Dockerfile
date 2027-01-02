@@ -6,10 +6,11 @@
 #   ENGINE=adk          (default) — in-process Google ADK, no extra CLI
 #   ENGINE=opencode     — installs the pinned OpenCode CLI
 #   ENGINE=claude_code  — installs the pinned Claude Code CLI
+#   ENGINE=qwen_code    — installs the pinned Qwen Code CLI (Node.js 22+ runtime)
 # Only ONE alternative CLI is installed per image; the default build installs
-# neither alternative, so the standard stack needs no OpenCode/Claude Code. The
-# runtime CLAUDIO_ENGINE env must match the ENGINE the image was built with;
-# the backend fails startup on a mismatch (see engine/factory.py).
+# neither alternative, so the standard stack needs no OpenCode/Claude Code/Qwen
+# Code. The runtime CLAUDIO_ENGINE env must match the ENGINE the image was
+# built with; the backend fails startup on a mismatch (see engine/factory.py).
 ARG ENGINE=adk
 # Base is python:3.11-slim deliberately: the host venv everything was developed
 # and tested against is 3.11.16, and `requires-python >= 3.11` forbids anything
@@ -83,15 +84,34 @@ RUN pip install --no-cache-dir -e ./claudio-core \
 ARG ENGINE=adk
 ARG OPENCODE_VERSION=0.0.0-pin-me
 ARG CLAUDE_CODE_VERSION=0.0.0-pin-me
+ARG QWEN_CODE_VERSION=0.0.0-pin-me
+# Node.js runtime for the qwen_code variant only: the upstream CLI requires
+# Node >= 22, newer than the distro package the other engine images use. The
+# official tarball is pinned by version AND sha256 (no floating distro
+# package, no remote setup script piped into a shell). The pin is linux-x64;
+# other host architectures need a matching tarball + checksum override.
+ARG NODE_VERSION=22.24.0
+ARG NODE_SHA256=d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2
 RUN if [ "$ENGINE" = "opencode" ] || [ "$ENGINE" = "claude_code" ]; then \
         apt-get update && apt-get install -y --no-install-recommends nodejs npm \
         && rm -rf /var/lib/apt/lists/* ; \
     fi \
+    && if [ "$ENGINE" = "qwen_code" ]; then \
+         apt-get update && apt-get install -y --no-install-recommends xz-utils \
+         && rm -rf /var/lib/apt/lists/* \
+         && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" -o /tmp/node.tar.xz \
+         && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
+         && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
+         && rm /tmp/node.tar.xz \
+         && node --version && npm --version ; \
+       fi \
     && case "$ENGINE" in \
          opencode) \
             npm install -g "opencode-ai@${OPENCODE_VERSION}" ;; \
          claude_code) \
             npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" ;; \
+         qwen_code) \
+            npm install -g "@qwen-code/qwen-code@${QWEN_CODE_VERSION}" ;; \
          adk) : ;; \
          *) echo "unknown ENGINE=$ENGINE" && exit 1 ;; \
        esac

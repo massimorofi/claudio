@@ -32,10 +32,10 @@ Protocol notes (all per the spec's upstream references, §9):
   config dir so Qwen's own settings/state never touch the operator's home.
 
 Configuration: the spec's ``engine.qwen_code`` subsection (binary, config_dir,
-model, permission_mode) is read defensively via ``getattr`` -- the settings
-model lives in claudio-core and gains the subsection when maintainers add it;
-until then every setting falls back to the documented default (binary
-``qwen``, model from ``llm.model``).
+model, permission_mode) is read defensively via ``getattr`` so the adapter
+also works against settings models that predate the subsection; every setting
+falls back to the documented default (binary ``qwen``, model from
+``llm.model``).
 
 Real end-to-end use needs the pinned Qwen Code CLI in the image and a reachable
 OpenAI-compatible endpoint; the deterministic tests drive a fake CLI emitting a

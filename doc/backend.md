@@ -107,7 +107,7 @@ streamed token. The contract permits that and the frontend appends.
 | `usage_from_event(event)` | `(input_tokens, output_tokens)` |
 | `adk_state_path(request)` | where ADK keeps its session DB |
 | `CONFIRMATION_TOOL` | `"adk_request_confirmation"` |
-| `create_engine(...)` | **moved** to `engine/factory.py` — the deployment-wide engine factory (`adk` / `opencode` / `claude_code`); see [engines.md](./engines.md) |
+| `create_engine(...)` | **moved** to `engine/factory.py` — the deployment-wide engine factory (`adk` / `opencode` / `claude_code` / `qwen_code`); see [engines.md](./engines.md) |
 
 #### Event translation
 
@@ -492,10 +492,10 @@ supplies none of them.
 
 ## Pluggable backend engines (issue #57)
 
-The ADK engine above is one of **three interchangeable engines** behind one
-factory (`engine/factory.py`): `adk` (default, in-process), `opencode` and
-`claude_code` (pinned CLI child processes driven through the shared
-`engine/process.py` runner). Selection is deployment-wide
+The ADK engine above is one of **four interchangeable engines** behind one
+factory (`engine/factory.py`): `adk` (default, in-process), `opencode`,
+`claude_code` and `qwen_code` (pinned CLI child processes driven through the
+shared `engine/process.py` runner). Selection is deployment-wide
 (`CLAUDIO_ENGINE` env > `engine.kind` config), approval pauses persist as an
 opaque engine-tagged checkpoint envelope, and the FastAPI surface, SSE
 contract, approvals, sessions and tool policy are identical whichever engine

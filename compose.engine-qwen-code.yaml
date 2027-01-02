@@ -1,0 +1,26 @@
+# Engine override: Qwen Code backend (quencode spec §5).
+#
+# Builds the agent image with the pinned Qwen Code CLI and selects the
+# qwen_code engine at runtime. Qwen Code speaks an OpenAI-compatible endpoint
+# — the same CLAUDIO__LLM__* configuration as the rest of Claudio; the adapter
+# materializes OPENAI_BASE_URL / OPENAI_MODEL / OPENAI_API_KEY for the CLI at
+# run time. The image provides the Node.js 22+ runtime the CLI requires; the
+# default ADK image does not acquire it.
+#
+# Usage:
+#   docker compose -f compose.yaml -f compose.engine-qwen-code.yaml build agent
+#   docker compose -f compose.yaml -f compose.engine-qwen-code.yaml up -d
+#
+# Credentials come from the environment (never baked into the image).
+services:
+  agent:
+    build:
+      args:
+        ENGINE: qwen_code
+        # Pin the Qwen Code CLI version here (do not use `latest`). A missing
+        # or placeholder pin fails the npm layer clearly at build time.
+        QWEN_CODE_VERSION: ${QWEN_CODE_VERSION:-0.36.1}
+    environment:
+      # Must match the ENGINE the image was built with; a mismatch fails
+      # startup (missing-binary check in the adapter's start()).
+      CLAUDIO_ENGINE: qwen_code

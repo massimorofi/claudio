@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # install-engine.sh — build and start the Claudio backend container with an
-# alternative agent engine (OpenCode or Claude Code), then configure credentials.
+# alternative agent engine (OpenCode, Claude Code or Qwen Code), then configure
+# credentials.
 #
 # Issue #57. This automates the manual steps in doc/engine-setup.md:
 #   1. ensure a .env exists (seeded from .env.example),
@@ -14,6 +15,7 @@
 # Usage:
 #   scripts/install-engine.sh opencode
 #   scripts/install-engine.sh claude_code
+#   scripts/install-engine.sh qwen_code
 #   scripts/install-engine.sh opencode --no-build      # reuse existing image
 #   scripts/install-engine.sh claude_code --no-start   # build only
 #
@@ -31,20 +33,21 @@ for arg in "$@"; do
   case "$arg" in
     --no-build) DO_BUILD=0 ;;
     --no-start) DO_START=0 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
 
 case "$ENGINE" in
-  opencode|claude_code) : ;;
-  *) echo "usage: $0 {opencode|claude_code} [--no-build] [--no-start]" >&2; exit 2 ;;
+  opencode|claude_code|qwen_code) : ;;
+  *) echo "usage: $0 {opencode|claude_code|qwen_code} [--no-build] [--no-start]" >&2; exit 2 ;;
 esac
 
 ENV_FILE=".env"
 # Engine ids use an underscore (claude_code); override files use a hyphen.
 case "$ENGINE" in
   claude_code) _slug="claude-code" ;;
+  qwen_code) _slug="qwen-code" ;;
   *) _slug="$ENGINE" ;;
 esac
 OVERRIDE="compose.engine-${_slug}.yaml"
@@ -146,6 +149,20 @@ elif [ "$ENGINE" = "claude_code" ]; then
   set_env "CLAUDE_CODE_VERSION" "$(prompt 'Claude Code CLI version to pin' "${CLAUDE_PIN:-2.1.337}")"
   ALLOW="$(prompt 'Endpoint is Anthropic-compatible / verified gateway? (true/false)' 'true')"
   set_env "CLAUDE_CODE_ALLOW_OPENAI_ENDPOINT" "$ALLOW"
+elif [ "$ENGINE" = "qwen_code" ]; then
+  log "Qwen Code uses an OpenAI-compatible endpoint (the same one as the rest of Claudio)."
+  log "The adapter materializes OPENAI_BASE_URL / OPENAI_MODEL / OPENAI_API_KEY for"
+  log "the CLI from these values; no separate Qwen credentials are needed."
+  set_env "CLAUDIO__LLM__BASE_URL" "$(prompt 'OpenAI-compatible base URL' "${LLM_BASE:-http://127.0.0.1:1234/v1}")"
+  set_env "CLAUDIO__LLM__API_KEY"  "$(prompt 'LLM API key' "${LLM_KEY:-local}" secret)"
+  set_env "CLAUDIO__LLM__MODEL"    "$(prompt 'Model name' "${LLM_MODEL:-qwen3-coder}")"
+  set_env "CLAUDIO_ENGINE" "qwen_code"
+  # Pin the Qwen Code CLI version baked into the image (do not use 'latest').
+  # The .env.example placeholder is not a real npm version; treat it as unset
+  # so pressing Enter picks the known-good default instead of failing the build.
+  QWEN_PIN="$(grep -E '^QWEN_CODE_VERSION=' "$ENV_FILE" | head -1 | cut -d= -f2-)"
+  [ "$QWEN_PIN" = "0.0.0-pin-me" ] && QWEN_PIN=""
+  set_env "QWEN_CODE_VERSION" "$(prompt 'Qwen Code CLI version to pin' "${QWEN_PIN:-0.36.1}")"
 fi
 
 log "wrote settings to .env (secrets are stored there; it is gitignored)."
@@ -158,6 +175,7 @@ if [ "$DO_BUILD" = "1" ]; then
   case "$ENGINE" in
     opencode)    PIN_KEY="OPENCODE_VERSION" ;;
     claude_code) PIN_KEY="CLAUDE_CODE_VERSION" ;;
+    qwen_code)   PIN_KEY="QWEN_CODE_VERSION" ;;
   esac
   PIN="$(grep -E "^${PIN_KEY}=" "$ENV_FILE" | head -1 | cut -d= -f2-)"
   if [ -z "$PIN" ] || [ "$PIN" = "0.0.0-pin-me" ]; then

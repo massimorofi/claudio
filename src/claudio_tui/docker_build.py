@@ -60,7 +60,7 @@ class EngineImage:
 
 #: The engine images this repo knows how to build (docker/backend/Dockerfile
 #: takes ``ARG ENGINE`` and installs the matching pinned CLI; version pins
-#: mirror the defaults in compose.engine-opencode.yaml / compose.engine-claude-code.yaml).
+#: mirror the defaults in the compose.engine-*.yaml overrides).
 _REGISTRY: list[EngineImage] = [
     EngineImage(
         engine_id="adk",
@@ -88,6 +88,16 @@ _REGISTRY: list[EngineImage] = [
             "engine.kind=claude_code."
         ),
         build_args={"ENGINE": "claude_code", "CLAUDE_CODE_VERSION": "0.0.0-pin-me"},
+    ),
+    EngineImage(
+        engine_id="qwen_code",
+        label="Qwen Code",
+        description=(
+            "Backend image with the pinned Qwen Code CLI baked in (the image "
+            "provides the Node.js 22+ runtime it requires); used when "
+            "engine.kind=qwen_code."
+        ),
+        build_args={"ENGINE": "qwen_code", "QWEN_CODE_VERSION": "0.36.1"},
     ),
 ]
 

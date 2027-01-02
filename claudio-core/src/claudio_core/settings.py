@@ -575,14 +575,27 @@ class ClaudeCodeEngineConfig(BaseModel):
     allow_openai_endpoint: bool = False
 
 
+class QwenCodeEngineConfig(BaseModel):
+    """Qwen Code engine settings (quencode spec §3)."""
+
+    model: str | None = None            # default: resolved Claudio primary profile
+    config_dir: str | None = None       # default: private path under backend data
+    binary: str = "qwen"                # pinned CLI name/path in the image
+    # Value passed to `qwen --approval-mode`. Default None lets the adapter map
+    # Claudio's tool policy (auto-approve -> auto-edit, otherwise default);
+    # "yolo" is ignored — it must never simulate Claudio approvals (spec §3.4).
+    permission_mode: str | None = None
+
+
 class EngineConfig(BaseModel):
     """Pluggable backend engine selection (issue #57).
 
-    ``kind`` is the deployment-wide engine: ``adk`` (default), ``opencode`` or
-    ``claude_code``. The ``CLAUDIO_ENGINE`` environment variable overrides it for
-    runtime compatibility; the effective value is exposed on ``/version``.
-    Selecting a non-default engine requires the matching backend image with that
-    CLI installed; startup fails clearly if the binary is missing.
+    ``kind`` is the deployment-wide engine: ``adk`` (default), ``opencode``,
+    ``claude_code`` or ``qwen_code``. The ``CLAUDIO_ENGINE`` environment
+    variable overrides it for runtime compatibility; the effective value is
+    exposed on ``/version``. Selecting a non-default engine requires the
+    matching backend image with that CLI installed; startup fails clearly if
+    the binary is missing.
     """
 
     kind: str = "adk"
@@ -590,11 +603,12 @@ class EngineConfig(BaseModel):
     run_timeout_seconds: int = Field(default=1800, ge=1)
     opencode: OpenCodeEngineConfig = Field(default_factory=OpenCodeEngineConfig)
     claude_code: ClaudeCodeEngineConfig = Field(default_factory=ClaudeCodeEngineConfig)
+    qwen_code: QwenCodeEngineConfig = Field(default_factory=QwenCodeEngineConfig)
 
     @field_validator("kind")
     @classmethod
     def _validate_kind(cls, v: str) -> str:
-        allowed = {"adk", "opencode", "claude_code"}
+        allowed = {"adk", "opencode", "claude_code", "qwen_code"}
         if v not in allowed:
             raise ValueError(
                 f"unknown engine kind {v!r}; expected one of {sorted(allowed)}"

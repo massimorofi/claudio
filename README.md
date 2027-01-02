@@ -7,8 +7,9 @@ compaction, and an autonomous maintenance daemon.
 Claudio is **one long-lived agent** with **two independent client surfaces** (Web UI, VS Code).
 The agent persists; clients come and go. See [doc/architecture.md](./doc/architecture.md).
 
-The agent's "brain" is pluggable: **ADK** (default, in-process), **OpenCode** or
-**Claude Code** — one engine per backend process, identical API/UI underneath.
+The agent's "brain" is pluggable: **ADK** (default, in-process), **OpenCode**,
+**Claude Code**, or **Qwen Code** — one engine per backend process, identical
+API/UI underneath.
 See [doc/engines.md](./doc/engines.md).
 
 ![image](doc/Claudio_Components_Architecture.jpeg)
@@ -20,8 +21,9 @@ See [doc/engines.md](./doc/engines.md).
 Pick the path that matches your setup. All paths end with the same Web UI and
 the same API; only the engine and the runtime differ.
 
-**Prerequisites:** Python 3.11+ and Node 20+ (paths A), or Docker with Compose v2
-(paths B–D), plus a reachable model endpoint.
+**Prerequisites:** Python 3.11+ and Node 20+ for local paths A/E (Node 22+ if
+installing the Qwen Code CLI via npm), or Docker with Compose v2 for paths B–E,
+plus a reachable model endpoint.
 
 ### A. Plain local run — ADK engine (default)
 
@@ -159,6 +161,70 @@ Verify — expect `"engine": "claude_code"`:
 curl -s -H "Authorization: Bearer <token>" http://localhost:8080/api/v1/version
 ```
 
+### E. Qwen Code engine (Docker or plain local run)
+
+Qwen Code drives any **OpenAI-compatible** endpoint — the same one Claudio
+uses. In Docker, the installer builds the image variant (it provides the
+Node.js 22+ runtime the CLI requires; no Node needed on the host):
+
+```bash
+scripts/install-engine.sh qwen_code
+# prompts: auth token, base URL, API key, model, pinned Qwen Code CLI version
+```
+
+Or manually — set in `.env`:
+
+```bash
+# engine selection + model endpoint (shared CLAUDIO__LLM__* values)
+CLAUDIO_ENGINE=qwen_code
+CLAUDIO__LLM__BASE_URL=http://192.168.1.172:8731/v1
+CLAUDIO__LLM__API_KEY=local
+CLAUDIO__LLM__MODEL=qwen3-coder
+
+# pin the CLI baked into the image
+QWEN_CODE_VERSION=0.36.1
+```
+
+Then build and start the Qwen Code image variant:
+
+```bash
+docker compose -f compose.yaml -f compose.engine-qwen-code.yaml build agent
+docker compose -f compose.yaml -f compose.engine-qwen-code.yaml up -d
+```
+
+Verify — expect `"engine": "qwen_code"`:
+
+```bash
+curl -s -H "Authorization: Bearer <token>" http://localhost:8080/api/v1/version
+```
+
+For a **plain local run** (no Docker): install the
+[Qwen Code CLI](https://github.com/QwenLM/qwen-code) and make sure `qwen` is
+available on `PATH`. For the npm installation, use Node.js 22+:
+
+```bash
+npm install -g @qwen-code/qwen-code
+qwen --version
+```
+
+Configure `llm.base_url`, `llm.api_key`, `llm.model`, and
+`server.auth_token` in `claudio-backend/config/config.yaml` as shown in path A.
+The endpoint must be OpenAI-compatible. Then select Qwen Code through the
+environment variable when starting the backend:
+
+```bash
+CLAUDIO_ENGINE=qwen_code ./backend-start.sh
+```
+
+Start the frontend as in path A. Verify that `/api/v1/version` reports
+`"engine": "qwen_code"`. The backend passes the configured endpoint, key, and
+model to the CLI; you do not need to configure those provider variables again
+in Qwen's own settings.
+
+Qwen Code's current headless adapter reports `approvals=false`, so it does not
+provide Claudio's interactive approval pause/resume capability. Full guide
+(including switching and troubleshooting): [doc/engine-setup.md](./doc/engine-setup.md).
+
 ### Switching engines / rollback
 
 Switching recreates only the `agent` container (no frontend rebuild). Roll back
@@ -167,7 +233,7 @@ to ADK with `docker compose -f compose.yaml up -d --build agent` (no
 [doc/engine-setup.md](./doc/engine-setup.md); architecture of the pluggable
 engines: [doc/engines.md](./doc/engines.md).
 
-### E. Telegram bot (optional add-on)
+### F. Telegram bot (optional add-on)
 
 Telegram is served by the standalone **`claudio-gateway`** service, which talks
 to Claudio's public HTTP API. It is not part of `compose.yaml` and Claudio works
@@ -243,7 +309,7 @@ a Telegram message. See
 [claudio-gateway/README.md](./claudio-gateway/README.md) and
 [telegram.md](./claudio-gateway/docs/telegram.md).
 
-### F. Configure everything from the terminal (TUI)
+### G. Configure everything from the terminal (TUI)
 
 The **configuration TUI** (`claudio_tui`) is a tabbed terminal form for every
 `config.yaml` variable — engines, modes, providers and flags are dropdowns,

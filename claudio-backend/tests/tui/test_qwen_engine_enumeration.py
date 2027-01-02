@@ -16,13 +16,11 @@ are enumerated:
 
 A config selecting qwen must validate through the schema's own allow-list and
 round-trip through the save pipeline's value handling. The end-to-end
-``AppConfig`` gate is asserted separately (see the xfail at the bottom): the
-``EngineConfig._validate_kind`` allow-list lives in ``claudio_core.settings``,
-outside this task's writable paths, and does not list ``qwen_code`` yet.
+``AppConfig`` gate is asserted separately at the bottom: the
+``EngineConfig._validate_kind`` allow-list in ``claudio_core.settings`` now
+lists ``qwen_code``.
 """
 from __future__ import annotations
-
-import pytest
 
 from claudio_core.settings import AppConfig
 from claudio_tui import config_schema, docker_build
@@ -108,19 +106,9 @@ def test_factory_constructs_qwen_engine_for_canonical_id_and_alias():
 
 
 # ---------------------------------------------------------------------------
-# Known gap (outside this task's writable paths): the settings validator.
+# End-to-end gate: the settings validator accepts qwen_code.
 # ---------------------------------------------------------------------------
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "claudio_core.settings.EngineConfig._validate_kind (claudio-core, "
-        "outside this task's writable paths) does not allow 'qwen_code' yet, "
-        "so save_config's AppConfig gate rejects a qwen selection. When that "
-        "allow-list is updated, this xfail flips to a hard failure: delete "
-        "this marker so the end-to-end assertion runs for real."
-    ),
-)
 def test_appconfig_accepts_qwen_kind_end_to_end():
     cfg = AppConfig.model_validate({"engine": {"kind": QWEN_ID}})
     assert cfg.engine.kind == QWEN_ID

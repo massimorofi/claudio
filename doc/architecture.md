@@ -97,7 +97,7 @@ everything the clients can see and drive:
 | Component | Lives in | Responsibility |
 |---|---|---|
 | **RunManager** | `runs/manager.py` | Owns every run's lifecycle — create, start, pause, resume, complete, cancel. The single authority over run state. |
-| **Tool execution** | `engine/` + `claudio_core/tools/` | Runs the actual tools — file edits, shell commands, web fetch/search — in order, in one process, recording every result. The engine behind this seam is pluggable (`adk` / `opencode` / `claude_code`): [engines.md](./engines.md). |
+| **Tool execution** | `engine/` + `claudio_core/tools/` | Runs the actual tools — file edits, shell commands, web fetch/search — in order, in one process, recording every result. The engine behind this seam is pluggable (`adk` / `opencode` / `claude_code` / `qwen_code`): [engines.md](./engines.md). |
 | **Approvals** | `api/approvals.py` + engine pause/resume | Gates destructive actions. A run pauses here until a decision arrives from any client — or never. |
 | **Scheduled jobs** | `autonomous/scheduler.py`, `task_scheduler.py` | Cron-style tasks that fire on the agent's own clock, independent of any client being connected. |
 | **Self-maintenance loop** | `autonomous/` (health, maintenance, recovery, fixer) + self-improvement (`consolidation.py`, `promotion.py`) | Watches the system, runs upkeep, recovers from failures, and turns recurring learnings into skills. |

@@ -197,7 +197,7 @@ Pluggable backend engine selection (issue #57). Architecture and flows:
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `kind` | str | `adk` | `adk` \| `opencode` \| `claude_code`. **`CLAUDIO_ENGINE` env wins over this.** One engine per process; changing it needs a backend restart (and a matching image for CLI engines). |
+| `kind` | str | `adk` | `adk` \| `opencode` \| `claude_code` \| `qwen_code`. **`CLAUDIO_ENGINE` env wins over this.** One engine per process; changing it needs a backend restart (and a matching image for CLI engines). |
 | `startup_timeout_seconds` | int | `30` | Wall clock for the engine's `start()` version probe. |
 | `run_timeout_seconds` | int | `1800` | Per-run wall clock for CLI-backed engines. |
 | `opencode.binary` | str | `opencode` | CLI name/path baked into the image. |
@@ -209,10 +209,14 @@ Pluggable backend engine selection (issue #57). Architecture and flows:
 | `claude_code.permission_mode` | str | `default` | `default` \| `acceptEdits` \| `plan`. Never a permission-bypass flag. |
 | `claude_code.model` | str\|None | `None` | Default: `llm.model`, passed as `--model` + `ANTHROPIC_MODEL` + `ANTHROPIC_SMALL_FAST_MODEL`. |
 | `claude_code.allow_openai_endpoint` | bool | `false` | **Endpoint gate.** Claude Code needs an Anthropic Messages (`/v1/messages`) endpoint. Set `true` only after verifying a conversion gateway. Env overrides that the loader would otherwise miss: `CLAUDE_CODE_ALLOW_OPENAI_ENDPOINT` / `CLAUDIO__ENGINE__CLAUDE_CODE__ALLOW_OPENAI_ENDPOINT`. |
+| `qwen_code.binary` | str | `qwen` | CLI name/path baked into the image. |
+| `qwen_code.config_dir` | str\|None | `None` | Default: private dir under the backend data dir; also used as the CLI's isolated `HOME`. |
+| `qwen_code.model` | str\|None | `None` | Default: `llm.model`, passed as `--model` + `OPENAI_MODEL`. |
+| `qwen_code.permission_mode` | str\|None | `None` | Value for `qwen --approval-mode`. `None` maps Claudio's tool policy (`off` → `auto-edit`, otherwise `default`); `yolo` is ignored — it never bypasses Claudio approvals. |
 
 Deployment env vars (Docker/`.env`, not config fields): `CLAUDIO_ENGINE`,
-`OPENCODE_VERSION`, `CLAUDE_CODE_VERSION` (image build args — pin real
-versions), `ANTHROPIC_API_KEY`.
+`OPENCODE_VERSION`, `CLAUDE_CODE_VERSION`, `QWEN_CODE_VERSION` (image build
+args — pin real versions), `ANTHROPIC_API_KEY`.
 
 ### `monitoring`
 
@@ -294,7 +298,7 @@ Secrets never round-trip through the UI in the clear.
 | Changed key | Restart required |
 |---|---|
 | `server.host`, `server.port` | Backend process |
-| `engine.kind` | Backend restart — and for `opencode`/`claude_code`, an image built with the matching `ENGINE` arg (`reload_config` refuses an engine swap) |
+| `engine.kind` | Backend restart — and for `opencode`/`claude_code`/`qwen_code`, an image built with the matching `ENGINE` arg (`reload_config` refuses an engine swap) |
 | Any `mcp.*` | Agent runtime (`POST /agent/restart`) |
 | Everything else | Hot-reload |
 

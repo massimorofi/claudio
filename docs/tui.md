@@ -297,12 +297,12 @@ new skills.
 ### `engine` — which "brain" drives the assistant
 
 Claudio can run on different engine programs. One engine per backend
-process; changing it needs a backend restart, and for the two Docker engines
+process; changing it needs a backend restart, and for the three Docker engines
 the matching image (see the **docker** tab).
 
 | Option | What it does | Default |
 |---|---|---|
-| `engine.kind` | Which engine: `adk` (built into the Python backend, no extra software), `opencode` (OpenCode CLI), or `claude_code` (Claude Code CLI). | `adk` |
+| `engine.kind` | Which engine: `adk` (built into the Python backend, no extra software), `opencode` (OpenCode CLI), `claude_code` (Claude Code CLI), or `qwen_code` (Qwen Code CLI). | `adk` |
 | `engine.startup_timeout_seconds` | How long to wait for the engine to start. | `30` |
 | `engine.run_timeout_seconds` | Maximum length of one engine run. | `1800` |
 
@@ -328,12 +328,22 @@ Claude Code options (`engine.claude_code.*`):
 | `claude_code.binary` | The `claude` program to run (name or full path). | `claude` |
 | `claude_code.allow_openai_endpoint` | Claude Code normally requires an Anthropic-style endpoint. Turn on only after verifying your endpoint really speaks that protocol (e.g. through a conversion gateway). | `false` |
 
+Qwen Code options (`engine.qwen_code.*`):
+
+| Option | What it does | Default |
+|---|---|---|
+| `qwen_code.model` | Model the Qwen Code CLI should use; blank = Claudio's primary model. | blank |
+| `qwen_code.config_dir` | Where Qwen Code keeps its own settings (used as the CLI's isolated home); blank = a private folder under the backend's data. | blank |
+| `qwen_code.permission_mode` | Value passed to `qwen --approval-mode`; blank = map Claudio's tool policy (`auto-edit` when auto-approving, otherwise `default`). `yolo` is ignored — it never bypasses Claudio approvals. | blank |
+| `qwen_code.binary` | The Qwen Code program to run (name or full path). | `qwen` |
+
 ### `docker` — build the engine images
 
 This tab is not configuration fields but an action panel. It lists every
 engine image the repository can build — **ADK**, **OpenCode**, **Claude
-Code** — each with a one-line description of what it is (an engine image is
-the Claudio backend with that engine's command-line program baked in).
+Code**, **Qwen Code** — each with a one-line description of what it is (an
+engine image is the Claudio backend with that engine's command-line program
+baked in).
 
 - Tick the images you want with **Space**.
 - **Save selection** stores your picks in the config file (under

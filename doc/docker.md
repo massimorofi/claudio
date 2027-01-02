@@ -336,18 +336,20 @@ service.
 ## Engine image variants (issue #57)
 
 The default stack builds the `adk` agent image and needs no extra CLI. For the
-`opencode` and `claude_code` variants, the full build / select / verify /
-rollback walkthrough is **[engine-setup.md](./engine-setup.md)** (installer §1,
-manual steps §2); the architecture behind the variants is
+`opencode`, `claude_code` and `qwen_code` variants, the full build / select /
+verify / rollback walkthrough is **[engine-setup.md](./engine-setup.md)**
+(installer §1, manual steps §2); the architecture behind the variants is
 **[engines.md](./engines.md)**. The essentials:
 
 - Build with the matching override file — `docker compose -f compose.yaml -f
-  compose.engine-<opencode|claude-code>.yaml build agent && … up -d`. The
-  `agent`/`web` service names, network, ports and volumes are unchanged;
+  compose.engine-<opencode|claude-code|qwen-code>.yaml build agent && … up -d`.
+  The `agent`/`web` service names, network, ports and volumes are unchanged;
   switching variants recreates `agent` only.
-- Pin `OPENCODE_VERSION` / `CLAUDE_CODE_VERSION` build args (the Dockerfile
-  defaults are placeholders — set real pinned versions and verify checksums in
-  a hardened build).
+- Pin `OPENCODE_VERSION` / `CLAUDE_CODE_VERSION` / `QWEN_CODE_VERSION` build
+  args (the Dockerfile defaults are placeholders — set real pinned versions
+  and verify checksums in a hardened build). The `qwen_code` variant
+  additionally bakes in a pinned Node.js 22 runtime (official tarball +
+  sha256) required by the upstream CLI; the other variants do not acquire it.
 - The runtime `CLAUDIO_ENGINE` must match the image's `ENGINE` build arg; a
   mismatch fails startup rather than silently running a different engine.
 - Roll back by rebuilding `agent` from the plain `compose.yaml` (defaults to `adk`).

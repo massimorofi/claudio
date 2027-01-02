@@ -5,7 +5,8 @@ factory, while the FastAPI surface, the SSE event contract, approvals, sessions
 and tool policy stay identical. This document is the canonical reference for the
 multi-engine architecture and the Claudio run flow.
 
-- **Engine IDs:** `adk` (default, in-process Google ADK), `opencode`, `claude_code`.
+- **Engine IDs:** `adk` (default, in-process Google ADK), `opencode`,
+  `claude_code`, `qwen_code`.
 - **Scope:** one engine per backend process — deployment-wide, **not** per
   session. Switching engines is a rebuild/restart, never a hot swap.
 - Operational setup (Docker images, installer, env vars):
@@ -41,6 +42,7 @@ flowchart TB
             ADK["AdkEngine<br/>(in-process Google ADK)"]
             OC["OpenCodeEngine<br/>(CLI adapter)"]
             CC["ClaudeCodeEngine<br/>(CLI adapter)"]
+            QC["QwenCodeEngine<br/>(CLI adapter)"]
             PROC["process.py — shared subprocess runner<br/>argv-only · minimal env · bounded output · tree cancel"]
         end
     end
@@ -48,18 +50,22 @@ flowchart TB
     FAC -->|kind = adk| ADK
     FAC -->|kind = opencode| OC
     FAC -->|kind = claude_code| CC
+    FAC -->|kind = qwen_code| QC
     OC --> PROC
     CC --> PROC
+    QC --> PROC
     ADK -. "ADK events → Claudio events" .-> EVENTS
     OC -. "JSONL → Claudio events" .-> EVENTS
     CC -. "stream-json → Claudio events" .-> EVENTS
-    PROC --> CLI[("child process<br/>opencode run / claude -p")]
+    QC -. "stream-json → Claudio events" .-> EVENTS
+    PROC --> CLI[("child process<br/>opencode run / claude -p / qwen -p")]
 
     style CORE fill:#e8f5e9,color:#000
     style ENG fill:#fff3e0,color:#000
     style ADK fill:#1f6feb,color:#fff
     style OC fill:#0b7285,color:#fff
     style CC fill:#8250df,color:#fff
+    style QC fill:#b54708,color:#fff
 ```
 
 Every engine yields the same `{"event": name, "data": {...}}` dicts defined by
@@ -90,6 +96,7 @@ usable in this image and fails startup clearly if not:
 | `adk` | in-process library — nothing to find; always available |
 | `opencode` | `shutil.which("opencode")` — binary must be baked into the image |
 | `claude_code` | binary present **and** the endpoint gate (below) |
+| `qwen_code` | `shutil.which("qwen")` — binary must be baked into the image (no endpoint gate: OpenAI-compatible like `opencode`) |
 
 `reload_config()` refuses a changed `engine.kind`
 (`engine_reload_requires_restart`): switching engines means a backend
@@ -102,10 +109,13 @@ stateDiagram-v2
     Resolve --> ADK: kind = adk (default)
     Resolve --> OpenCode: kind = opencode
     Resolve --> ClaudeCode: kind = claude_code
+    Resolve --> QwenCode: kind = qwen_code
     Resolve --> BootFail: unknown id — EngineError, no fallback
     ADK --> Ready: in-process, no CLI needed
     OpenCode --> Ready: start() finds the pinned binary
     OpenCode --> BootFail: binary missing in image
+    QwenCode --> Ready: start() finds the pinned binary
+    QwenCode --> BootFail: binary missing in image
     ClaudeCode --> EndpointGate: start() finds the pinned binary
     ClaudeCode --> BootFail: binary missing in image
     EndpointGate --> Ready: Anthropic-compatible endpoint<br/>or allow flag set
@@ -120,14 +130,14 @@ Each engine declares an `EngineDescriptor` (id, version, capabilities). The run
 manager and `/version` read these so the surface degrades honestly instead of
 assuming ADK's abilities:
 
-| Capability | adk | opencode | claude_code |
-|---|---|---|---|
-| streaming | ✅ | ✅ | ✅ |
-| approvals | ✅ | ✅ | ✅ |
-| tools | ✅ | ✅ | ✅ |
-| compaction | ✅ | ✅ | ✅ |
-| resume_after_restart | ✅ | ✅ | ✅ |
-| usage_reporting | ✅ | ❌ (CLI reports none) | ✅ (result line carries usage + cost) |
+| Capability | adk | opencode | claude_code | qwen_code |
+|---|---|---|---|---|
+| streaming | ✅ | ✅ | ✅ | ✅ |
+| approvals | ✅ | ✅ | ✅ | ❌ (headless `-p` cannot return an approve/deny decision) |
+| tools | ✅ | ✅ | ✅ | ✅ |
+| compaction | ✅ | ✅ | ✅ | ✅ |
+| resume_after_restart | ✅ | ✅ | ✅ | ✅ |
+| usage_reporting | ✅ | ❌ (CLI reports none) | ✅ (result line carries usage + cost) | ✅ (result line carries usage) |
 
 ---
 
@@ -213,11 +223,12 @@ sequenceDiagram
 
 ## 5. CLI-backed engines — the shared subprocess runner
 
-`opencode` and `claude_code` are child processes. All mechanics that must be
-identical live in `engine/process.py`:
+`opencode`, `claude_code` and `qwen_code` are child processes. All mechanics
+that must be identical live in `engine/process.py`:
 
 - **argv-only launch** (`create_subprocess_exec`, never a shell string) — prompt
-  text is passed via **stdin**, so it can never be interpolated into a command.
+  text is passed via **stdin** (`opencode`, `claude_code`) or as the `-p` argv
+  value (`qwen_code`), so it can never be interpolated into a command.
 - **Minimal environment** built explicitly (`build_env`), never the whole
   `.env`; the adapter adds only the credentials the CLI needs.
 - **Explicit cwd** = the run's workspace.
@@ -239,7 +250,7 @@ stateDiagram-v2
     Streaming --> Completed: terminal result event<br/>(exactly one, with usage)
     Streaming --> Failed: timeout · non-zero exit · is_error result
     Streaming --> Cancelled: cancel → SIGTERM tree → SIGKILL after grace
-    Failed --> Launch: claude_code only — stale resume id:<br/>clear stored session id, retry fresh once
+    Failed --> Launch: claude_code / qwen_code — stale resume id:<br/>clear stored session id, retry fresh once
     Completed --> [*]
     Failed --> [*]
     Cancelled --> [*]
@@ -272,7 +283,19 @@ against a broken config.
 | Event mapping | `token`/`text`/`message` → `token`; `reasoning` → `reasoning`; `tool_call`/`tool-use` → `tool_call`; `tool_result`/`tool-result` → `tool_result`; `approval_required` → `approval_required` + checkpoint; `run_completed`/`run_failed` pass through |
 | Usage | the CLI reports no usage → `usage_reporting: false`; token/cost gauges stay at zero rather than being estimated |
 
-### 5.3 Conversation mirror (both CLI engines)
+### 5.3 Qwen Code adapter specifics
+
+| Concern | Behaviour |
+|---|---|
+| Invocation | `qwen -p <prompt> --output-format stream-json [--model M] --approval-mode <mode> [--append-system-prompt <instructions>] [--resume <cli_session>]` — argv-only; Claudio's assembled instructions go through `--append-system-prompt` so Qwen's own native prompt (which its tool loop depends on) is preserved |
+| Endpoint | any OpenAI-compatible endpoint — the same `llm.*` config Claudio already uses; child env gets `OPENAI_BASE_URL` / `OPENAI_MODEL` / `OPENAI_API_KEY` plus an isolated `HOME` |
+| Event mapping | Claude-compatible stream-json: `assistant` content blocks → `token` / `reasoning` / `tool_call`; `user` tool_result blocks → `tool_result`; the terminal `result` line → `run_completed` (usage) or `run_failed` when `is_error` |
+| Approvals | `approvals: false` — headless `-p` mode cannot deliver an interactive approve/deny decision back into the CLI (its stream-JSON *input* protocol is under construction), so the descriptor reports the limitation instead of faking it. `--approval-mode` maps Claudio's tool policy (`off` → `auto-edit`, otherwise `default`); `yolo` is never emitted, even if configured |
+| Usage | the `result` line carries usage → `usage_reporting: true` |
+| Conversation continuity | native session id (from `system`/`result` lines) persisted per Claudio session under `__engine__/qwen-code-sessions/`; the next turn passes `--resume`. A stale id yields `engine_resume_stale` → cleared and retried fresh **once** |
+| Config dir | isolated `HOME` under the engine config dir; enabled MCP servers are materialized to `$HOME/.qwen/settings.json` (owner-only), skills synced next to it |
+
+### 5.4 Conversation mirror (all CLI engines)
 
 The CLI's native transcript is not editable, so compaction cannot rewrite it in
 place. Each CLI engine keeps a **model-facing mirror**
@@ -288,7 +311,7 @@ The `engine` section (see [configuration.md](./configuration.md)):
 
 ```yaml
 engine:
-  kind: claude_code            # adk | opencode | claude_code (CLAUDIO_ENGINE env wins)
+  kind: claude_code            # adk | opencode | claude_code | qwen_code (CLAUDIO_ENGINE env wins)
   startup_timeout_seconds: 30  # version probe at start()
   run_timeout_seconds: 1800    # wall clock per CLI run
   opencode:
@@ -298,6 +321,9 @@ engine:
     binary: claude
     permission_mode: default   # default | acceptEdits | plan
     allow_openai_endpoint: false
+  qwen_code:
+    binary: qwen
+    permission_mode: null      # null -> map Claudio's policy; yolo ignored
 ```
 
 Changing `engine.kind` requires a backend restart (and, for CLI engines, an
@@ -310,7 +336,7 @@ image built with the matching `ENGINE` build arg — see
 
 The pluggable architecture, adapters, subprocess runner, factory, checkpoints
 and deterministic tests (fake CLIs emitting known JSONL, no network) are
-complete. Running against the **real** pinned OpenCode / Claude Code CLIs and a
-**verified** Anthropic-compatible endpoint are the spec's go/no-go gates and
-depend on your binaries and credentials — pin real CLI versions before
+complete. Running against the **real** pinned OpenCode / Claude Code / Qwen Code CLIs
+and a **verified** Anthropic-compatible endpoint are the spec's go/no-go gates
+and depend on your binaries and credentials — pin real CLI versions before
 production use.
