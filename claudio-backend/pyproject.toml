@@ -21,6 +21,13 @@ dependencies = [
     "aiosqlite>=0.21",
     "httpx>=0.27",
     "croniter>=2.0",
+    # The autonomous managed-host layer (autonomous/hosts.py) and its alembic
+    # migration chain import these at package import time. They must be declared
+    # here, not left to whatever the container image happens to carry: the
+    # evidence gate builds its environment from this manifest, and an undeclared
+    # import there fails test collection (claudio#425 burned 3 attempts on it).
+    "sqlalchemy>=2.0",
+    "alembic>=1.13",
 ]
 
 [project.optional-dependencies]
