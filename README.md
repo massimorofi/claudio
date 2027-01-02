@@ -96,7 +96,7 @@ CLAUDIO__LLM__API_KEY=local
 CLAUDIO__LLM__MODEL=qwen3.5-4b
 
 # pin the CLI baked into the image (never 'latest'; placeholder = build fails)
-OPENCODE_VERSION=0.6.5
+OPENCODE_VERSION=2.7.0
 ```
 
 Then build and start the OpenCode image variant:

@@ -82,7 +82,7 @@ RUN pip install --no-cache-dir -e ./claudio-core \
 # Versions are pinned. Verify checksums/signatures in a hardened build; the
 # `latest` tag is deliberately avoided.
 ARG ENGINE=adk
-ARG OPENCODE_VERSION=0.0.0-pin-me
+ARG OPENCODE_VERSION=2.7.0
 ARG CLAUDE_CODE_VERSION=0.0.0-pin-me
 ARG QWEN_CODE_VERSION=0.0.0-pin-me
 # Node.js runtime for the qwen_code variant only: the upstream CLI requires
@@ -107,7 +107,12 @@ RUN if [ "$ENGINE" = "opencode" ] || [ "$ENGINE" = "claude_code" ]; then \
        fi \
     && case "$ENGINE" in \
          opencode) \
-            npm install -g "opencode-ai@${OPENCODE_VERSION}" ;; \
+            case "$OPENCODE_VERSION" in \
+              0.*|1.*) \
+                 npm install -g "opencode-ai@${OPENCODE_VERSION}" ;; \
+              *) \
+                 npm install -g "@opencode/cli@${OPENCODE_VERSION}" ;; \
+            esac ;; \
          claude_code) \
             npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" ;; \
          qwen_code) \

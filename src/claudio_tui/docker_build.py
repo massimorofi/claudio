@@ -78,7 +78,7 @@ _REGISTRY: list[EngineImage] = [
             "Backend image with the pinned OpenCode CLI baked in; used when "
             "engine.kind=opencode."
         ),
-        build_args={"ENGINE": "opencode", "OPENCODE_VERSION": "1.19.6"},
+        build_args={"ENGINE": "opencode", "OPENCODE_VERSION": "2.7.0"},
     ),
     EngineImage(
         engine_id="claude_code",

@@ -55,7 +55,7 @@ You will be prompted for:
 | OpenAI-compatible base URL | your model server | `http://192.168.1.172:8731/v1` |
 | LLM API key | key for that server | `local` or your key |
 | Model name | model id | `qwen3.5-4b` |
-| OpenCode CLI version to pin | version baked into the image | e.g. `0.6.5` |
+| OpenCode CLI version to pin | version baked into the image | `2.7.0` (default) |
 
 ### Claude Code
 
@@ -136,7 +136,7 @@ CLAUDIO_ENGINE=opencode
 CLAUDIO__LLM__BASE_URL=http://<host>:<port>/v1
 CLAUDIO__LLM__API_KEY=<key-or-local>
 CLAUDIO__LLM__MODEL=<model-id>
-OPENCODE_VERSION=<pinned-version>
+OPENCODE_VERSION=2.7.0
 ```
 
 **Claude Code** (Anthropic Messages endpoint):
@@ -265,7 +265,7 @@ docker compose -f compose.yaml up -d --build agent
 | Qwen CLI fails with an unsupported-Node error | The `qwen_code` image ships a pinned Node.js 22 tarball (version + sha256 in the Dockerfile). Rebuild from the current Dockerfile; do not mix an older base image. |
 | Qwen run fails with an approval/permission complaint | Qwen headless `-p` mode cannot deliver interactive approvals, so the engine reports `approvals=false`. Use `adk`, `opencode` or `claude_code` if you need Claudio's approval pause/resume. |
 | `engine mismatch` / wrong engine in `/version` | `CLAUDIO_ENGINE` does not match the image's `ENGINE` build arg. Rebuild the matching variant. |
-| Image build fails installing the CLI | `OPENCODE_VERSION` / `CLAUDE_CODE_VERSION` / `QWEN_CODE_VERSION` is still the `0.0.0-pin-me` placeholder. Set a real pinned version. |
+| Image build fails installing the CLI | A CLI version pin is still the `0.0.0-pin-me` placeholder. Set a real pinned version. |
 | `/version` shows `adk` after switching | You started without the override file. Use `-f compose.yaml -f compose.engine-<engine>.yaml`. |
 | UI unreachable | Check `CLAUDIO_HTTP_PORT` and that `agent` is healthy: `docker compose -f compose.yaml -f compose.engine-opencode.yaml ps`. |
 

@@ -346,8 +346,9 @@ verify / rollback walkthrough is **[engine-setup.md](./engine-setup.md)**
   The `agent`/`web` service names, network, ports and volumes are unchanged;
   switching variants recreates `agent` only.
 - Pin `OPENCODE_VERSION` / `CLAUDE_CODE_VERSION` / `QWEN_CODE_VERSION` build
-  args (the Dockerfile defaults are placeholders — set real pinned versions
-  and verify checksums in a hardened build). The `qwen_code` variant
+  args (OpenCode defaults to `2.7.0`; Claude Code and Qwen Code defaults are
+  placeholders — set real pinned versions and verify checksums in a hardened
+  build). The `qwen_code` variant
   additionally bakes in a pinned Node.js 22 runtime (official tarball +
   sha256) required by the upstream CLI; the other variants do not acquire it.
 - The runtime `CLAUDIO_ENGINE` must match the image's `ENGINE` build arg; a

@@ -78,7 +78,7 @@ EXPECTED_COMMANDS = {
         "docker", "build", "-f", DOCKERFILE,
         "-t", "claudio/agent:opencode-latest",
         "--build-arg", "ENGINE=opencode",
-        "--build-arg", "OPENCODE_VERSION=1.19.6",
+        "--build-arg", "OPENCODE_VERSION=2.7.0",
         "--build-arg", "CLAUDIO_UID=1000",
         "--build-arg", "CLAUDIO_GID=1000",
         ".",

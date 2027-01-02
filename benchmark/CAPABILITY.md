@@ -49,7 +49,7 @@ To make a row real, install the missing piece and rerun the generator:
 | --- | --- |
 | `google_adk` | `pip install google-adk` (already present here) **and** export a model key, e.g. `CLAUDIO__LLM__API_KEY=sk-...` |
 | `claude_code` | `claude` CLI (already present here) **and** `export ANTHROPIC_API_KEY=sk-ant-...` (or `ANTHROPIC_AUTH_TOKEN` for a gateway) |
-| `opencode` | `opencode` CLI pinned to 1.19.6 (`scripts/install-engine.sh`) **and** `export OPENAI_API_KEY=...` |
+| `opencode` | `opencode` CLI pinned to 2.7.0 (`scripts/install-engine.sh`) **and** `export OPENAI_API_KEY=...` |
 
 ## Where the probe metadata comes from
 

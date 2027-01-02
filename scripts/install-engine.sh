@@ -129,7 +129,7 @@ if [ "$ENGINE" = "opencode" ]; then
   # Pin the OpenCode CLI version baked into the image (do not use 'latest').
   OPENCODE_PIN="$(grep -E '^OPENCODE_VERSION=' "$ENV_FILE" | head -1 | cut -d= -f2-)"
   [ "$OPENCODE_PIN" = "0.0.0-pin-me" ] && OPENCODE_PIN=""
-  set_env "OPENCODE_VERSION" "$(prompt 'OpenCode CLI version to pin' "${OPENCODE_PIN:-1.19.6}")"
+  set_env "OPENCODE_VERSION" "$(prompt 'OpenCode CLI version to pin' "${OPENCODE_PIN:-2.7.0}")"
 elif [ "$ENGINE" = "claude_code" ]; then
   log "Claude Code speaks the Anthropic Messages API (/v1/messages)."
   log "Give the Anthropic-compatible base URL + key. An OpenAI-only endpoint is"
